@@ -5,22 +5,18 @@ from app.services.forecast_common import (
     get_direction as _get_direction,
     get_buying_advice as _get_buying_advice,
     is_import_commodity,
-    macro_change_pct,
     target_month_label,
+    DbForecastData,
 )
 
 
 def compute_forecast(
     commodity_id: int,
     db: Session,
+    data: DbForecastData | None = None,
 ) -> dict | None:
-
-    nbs_rows = (
-        db.query(models.NBSHistoricalPrice)
-        .filter(models.NBSHistoricalPrice.commodity_id == commodity_id)
-        .order_by(models.NBSHistoricalPrice.date)
-        .all()
-    )
+    data = data or DbForecastData(db)
+    nbs_rows = data.nbs_rows(commodity_id)
 
     if not nbs_rows or len(nbs_rows) < 2:
         return None
@@ -47,14 +43,7 @@ def compute_forecast(
         consistency = 0.4
 
     # ── 2. Harvest adjustment ─────────────────────────────────────────────────
-    harvest_row = (
-        db.query(models.HarvestCalendar)
-        .filter(
-            models.HarvestCalendar.commodity_id == commodity_id,
-            models.HarvestCalendar.month == next_month,
-        )
-        .first()
-    )
+    harvest_row = data.harvest_row(commodity_id, next_month)
 
     is_harvest = bool(harvest_row and harvest_row.is_harvest_month)
     is_lean    = bool(harvest_row and harvest_row.is_lean_month)
@@ -69,7 +58,7 @@ def compute_forecast(
     # ── 3. Fuel price adjustment ──────────────────────────────────────────────
     # Uses the fuel change for the same month as the latest food price
     # (see forecast_common.macro_change_pct for why).
-    pms_change, _ = macro_change_pct(db, models.PMSFuelPrice, "national_avg_pms_ngn", current_row.date)
+    pms_change, _ = data.macro_change("fuel", current_row.date)
     fuel_adj   = round(pms_change * 0.20, 2)
     fuel_trend = "rising" if pms_change > 2 else "falling" if pms_change < -2 else "stable"
 
@@ -77,7 +66,7 @@ def compute_forecast(
     fx_adj   = 0.0
     fx_trend = "stable"
     if is_import:
-        fx_change, _ = macro_change_pct(db, models.ExchangeRate, "avg_closing_rate", current_row.date)
+        fx_change, _ = data.macro_change("fx", current_row.date)
         fx_adj   = round(fx_change * 0.50, 2)
         fx_trend = "weakening" if fx_change > 1.5 else "strengthening" if fx_change < -1.5 else "stable"
 

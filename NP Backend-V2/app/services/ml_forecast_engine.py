@@ -30,8 +30,8 @@ from app.services.forecast_common import (
     get_direction as _get_direction,
     get_buying_advice as _get_buying_advice,
     is_import_commodity,
-    macro_change_pct,
     target_month_label,
+    DbForecastData,
 )
 
 ML_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ml")
@@ -65,7 +65,7 @@ def _load_performance():
     return _performance
 
 
-def compute_ml_forecast(commodity_id: int, db: Session) -> dict | None:
+def compute_ml_forecast(commodity_id: int, db: Session, data: DbForecastData | None = None) -> dict | None:
     """
     ML path for the 9 deep-history commodities. Falls back to None (caller
     then falls back to the rule-based engine) if the model or enough history
@@ -76,16 +76,12 @@ def compute_ml_forecast(commodity_id: int, db: Session) -> dict | None:
     if bundle is None:
         return None
 
-    commodity = db.query(models.Commodity).filter(models.Commodity.id == commodity_id).first()
+    data = data or DbForecastData(db)
+    commodity = data.commodity(commodity_id)
     if not commodity or commodity.name not in ML_ELIGIBLE_COMMODITIES:
         return None
 
-    nbs_rows = (
-        db.query(models.NBSHistoricalPrice)
-        .filter(models.NBSHistoricalPrice.commodity_id == commodity_id)
-        .order_by(models.NBSHistoricalPrice.date)
-        .all()
-    )
+    nbs_rows = data.nbs_rows(commodity_id)
     if len(nbs_rows) < 13:
         return None
 
@@ -103,12 +99,7 @@ def compute_ml_forecast(commodity_id: int, db: Session) -> dict | None:
 
     lag1, lag2, lag3, lag12 = lag(1), lag(2), lag(3), lag(12)
 
-    harvest_row = (
-        db.query(models.HarvestCalendar)
-        .filter(models.HarvestCalendar.commodity_id == commodity_id,
-                models.HarvestCalendar.month == next_month)
-        .first()
-    )
+    harvest_row = data.harvest_row(commodity_id, next_month)
     is_harvest = bool(harvest_row and harvest_row.is_harvest_month)
     is_lean = bool(harvest_row and harvest_row.is_lean_month)
     is_import = is_import_commodity(harvest_row)
@@ -116,12 +107,12 @@ def compute_ml_forecast(commodity_id: int, db: Session) -> dict | None:
     # Fuel/FX change for the same month as the latest food price - this is
     # exactly how the training features were built (build_features.py uses
     # the as_of month), so the model sees inputs shaped like its training data.
-    fuel_mom, _ = macro_change_pct(db, models.PMSFuelPrice, "national_avg_pms_ngn", current_row.date)
+    fuel_mom, _ = data.macro_change("fuel", current_row.date)
     fuel_trend = "rising" if fuel_mom > 2 else "falling" if fuel_mom < -2 else "stable"
 
     fx_mom, fx_trend = 0.0, "stable"
     if is_import:
-        fx_mom, _ = macro_change_pct(db, models.ExchangeRate, "avg_closing_rate", current_row.date)
+        fx_mom, _ = data.macro_change("fx", current_row.date)
         fx_trend = "weakening" if fx_mom > 1.5 else "strengthening" if fx_mom < -1.5 else "stable"
 
     features = bundle["features"]
@@ -192,19 +183,22 @@ def compute_ml_forecast(commodity_id: int, db: Session) -> dict | None:
     }
 
 
-def compute_forecast(commodity_id: int, db: Session) -> dict | None:
+def compute_forecast(commodity_id: int, db: Session, data: DbForecastData | None = None) -> dict | None:
     """
     Main entry point used by the API. Routes to the trained model for the
     9 validated commodities, falls back to the rule-based engine for
     everything else (or if the ML path can't produce a result).
+    Pass a PreloadedForecastData to compute many commodities without
+    re-querying the database for each one.
     """
-    commodity = db.query(models.Commodity).filter(models.Commodity.id == commodity_id).first()
+    data = data or DbForecastData(db)
+    commodity = data.commodity(commodity_id)
     if commodity and commodity.name in ML_ELIGIBLE_COMMODITIES:
-        result = compute_ml_forecast(commodity_id, db)
+        result = compute_ml_forecast(commodity_id, db, data)
         if result is not None:
             return result
 
-    result = compute_rule_based_forecast(commodity_id, db)
+    result = compute_rule_based_forecast(commodity_id, db, data)
     if result is not None:
         result["model_used"] = "rule_based"
     return result

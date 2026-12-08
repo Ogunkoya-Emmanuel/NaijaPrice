@@ -71,6 +71,8 @@ def db(db_setup):
     # every test starts with no submissions and no cached forecasts
     s.execute(text("TRUNCATE price_submissions, forecasts_cache RESTART IDENTITY"))
     s.commit()
+    from app.services.dashboard import clear_dashboard_cache
+    clear_dashboard_cache()  # the dashboard keeps results in memory between requests
     yield s
     s.close()
 

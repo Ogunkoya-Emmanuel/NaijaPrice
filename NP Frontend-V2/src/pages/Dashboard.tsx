@@ -15,11 +15,39 @@ function DirectionIcon({ direction }: { direction?: string }) {
   return <Minus size={16} className={cls} />;
 }
 
+// Last dashboard shown on this device. On the next visit it appears instantly
+// while fresh numbers load in the background, so nobody stares at a blank
+// screen (e.g. while a sleeping free-tier server wakes up).
+const SAVED_KEY = "naijaprice_dashboard_v1";
+
+function loadSaved(): { data: Forecast[]; savedAt: string } | null {
+  try {
+    const raw = localStorage.getItem(SAVED_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed && Array.isArray(parsed.data) && parsed.data.length ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function timeAgo(iso: string): string {
+  const mins = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins} min ago`;
+  const hours = Math.round(mins / 60);
+  if (hours < 24) return `${hours} h ago`;
+  return `${Math.round(hours / 24)} day(s) ago`;
+}
+
 export default function Dashboard() {
   const { city, setCity } = useCity();
-  const [data, setData] = useState<Forecast[] | null>(null);
+  const [saved] = useState(loadSaved);
+  const [data, setData] = useState<Forecast[] | null>(saved?.data ?? null);
+  const [savedAt, setSavedAt] = useState<string | null>(saved?.savedAt ?? null);
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  // "loading" = nothing to show yet; "refreshing" = showing saved data while fetching
+  const [loading, setLoading] = useState(!saved);
+  const [refreshing, setRefreshing] = useState(true);
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState<string>("All");
   const watchlist = useWatchlist();
@@ -28,18 +56,30 @@ export default function Dashboard() {
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
     setError(null);
+    setRefreshing(true);
     api
       .forecastAll()
       .then((res) => {
-        if (!cancelled) setData(res);
+        if (cancelled) return;
+        setData(res);
+        const now = new Date().toISOString();
+        setSavedAt(now);
+        try {
+          localStorage.setItem(SAVED_KEY, JSON.stringify({ data: res, savedAt: now }));
+        } catch {
+          /* storage full/blocked - just won't be instant next time */
+        }
       })
       .catch((e) => {
-        if (!cancelled) setError(e.message || "Failed to load forecasts");
+        if (cancelled) return;
+        // If we're already showing saved prices, keep them and say so quietly
+        setError(e.message || "Failed to load forecasts");
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (cancelled) return;
+        setLoading(false);
+        setRefreshing(false);
       });
     return () => {
       cancelled = true;
@@ -106,6 +146,12 @@ export default function Dashboard() {
               Forecasts use official NBS food prices up to {data[0].data_as_of}.
             </p>
           )}
+          {refreshing && data && (
+            <p className="text-amber text-xs mt-1 flex items-center gap-1.5">
+              <span className="inline-block w-2 h-2 rounded-full bg-amber animate-pulse" />
+              Updating prices… (showing your last saved copy{savedAt ? ` from ${timeAgo(savedAt)}` : ""})
+            </p>
+          )}
         </div>
         <select
           value={city}
@@ -120,10 +166,15 @@ export default function Dashboard() {
         </select>
       </header>
 
-      {error && (
+      {error && !data && (
         <div className="mb-6">
           <ErrorBox message={error} />
         </div>
+      )}
+      {error && data && (
+        <p className="text-text-secondary text-xs mb-6">
+          Couldn't refresh right now, so these are the prices saved {savedAt ? timeAgo(savedAt) : "earlier"}.
+        </p>
       )}
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-8">

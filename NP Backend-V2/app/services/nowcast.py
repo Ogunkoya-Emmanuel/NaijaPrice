@@ -26,30 +26,19 @@ Two ways to estimate today's price, best first:
    basket. Tomatoes and onions swing far more than that, so this is a rough
    guide, labelled as an estimate everywhere it's shown.
 """
-from datetime import datetime, timedelta
+from datetime import datetime
 import numpy as np
 from sqlalchemy.orm import Session
-from app import models
 from app.services.trust_score import (
-    latest_vote_per_person, robust_inlier_mask, contributor_trust, vote_weight, weighted_median,
+    latest_vote_per_person, robust_inlier_mask, vote_weight, weighted_median,
 )
+from app.services.forecast_common import DbForecastData
 
 MIN_CROWD_PEOPLE = 5
 
 
-def _crowd_estimate(commodity_id: int, db: Session, days_back: int = 30) -> dict | None:
-    cutoff = datetime.utcnow() - timedelta(days=days_back)
-    rows = (
-        db.query(models.PriceSubmission)
-        .filter(
-            models.PriceSubmission.commodity_id == commodity_id,
-            models.PriceSubmission.submitted_at >= cutoff,
-            models.PriceSubmission.is_flagged == False,  # noqa: E712
-            models.PriceSubmission.is_demo == False,     # noqa: E712  simulated data never counts here
-        )
-        .all()
-    )
-    votes = latest_vote_per_person(rows)
+def _crowd_estimate(commodity_id: int, data: DbForecastData) -> dict | None:
+    votes = latest_vote_per_person(data.crowd_rows(commodity_id))  # real, unflagged, last 30 days
     if len(votes) < MIN_CROWD_PEOPLE:
         return None
     prices = np.array([v.price_ngn for v in votes], dtype=float)
@@ -57,7 +46,7 @@ def _crowd_estimate(commodity_id: int, db: Session, days_back: int = 30) -> dict
     kept = [v for v, k in zip(votes, mask) if k]
     if len(kept) < MIN_CROWD_PEOPLE:
         return None
-    trust = contributor_trust(db, (v.submitter_hash for v in kept))
+    trust = data.trust({v.submitter_hash for v in kept if v.submitter_hash})
     weights = np.array([vote_weight(v, trust) for v in kept], dtype=float)
     return {
         "price": round(weighted_median(np.array([v.price_ngn for v in kept], dtype=float), weights), 2),
@@ -66,15 +55,12 @@ def _crowd_estimate(commodity_id: int, db: Session, days_back: int = 30) -> dict
     }
 
 
-def compute_nowcast(commodity_id: int, db: Session) -> dict | None:
-    latest = (
-        db.query(models.NBSHistoricalPrice)
-        .filter(models.NBSHistoricalPrice.commodity_id == commodity_id)
-        .order_by(models.NBSHistoricalPrice.date.desc())
-        .first()
-    )
-    if latest is None:
+def compute_nowcast(commodity_id: int, db: Session, data: DbForecastData | None = None) -> dict | None:
+    data = data or DbForecastData(db)
+    rows = data.nbs_rows(commodity_id)
+    if not rows:
         return None
+    latest = rows[-1]
     official_price, official_month = latest.avg_price_ngn, latest.date
 
     base = {
@@ -82,7 +68,7 @@ def compute_nowcast(commodity_id: int, db: Session) -> dict | None:
         "official_month": official_month.strftime("%B %Y"),
     }
 
-    crowd = _crowd_estimate(commodity_id, db)
+    crowd = _crowd_estimate(commodity_id, data)
     if crowd:
         return {
             **base,
@@ -95,12 +81,7 @@ def compute_nowcast(commodity_id: int, db: Session) -> dict | None:
             "explanation": f"Median of {crowd['people']} people's reports in the last 30 days.",
         }
 
-    months = (
-        db.query(models.FoodInflation)
-        .filter(models.FoodInflation.date > official_month)
-        .order_by(models.FoodInflation.date)
-        .all()
-    )
+    months = data.food_months_after(official_month)
     if not months:
         return None
 

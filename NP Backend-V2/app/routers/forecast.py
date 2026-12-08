@@ -1,30 +1,15 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
-from datetime import datetime
 from app.database import get_db
 from app import models, schemas
 from app.services.ml_forecast_engine import compute_forecast, ML_ELIGIBLE_COMMODITIES
 from app.services.ai_explainer import get_forecast_explanation, determine_dominant_driver
 from app.services.anomaly_detection import is_latest_month_anomalous
-from app.services.nowcast import compute_nowcast
-from app.services.forecast_cache import (
-    get_cached_forecast,
-    save_forecast_to_cache,
-    get_cached_explanation,
-    save_forecast_with_explanation,
-)
+from app.services.dashboard import get_dashboard
+from app.services.forecast_cache import get_cached_explanation, save_forecast_with_explanation
 import json, os
 
 router = APIRouter(prefix="/forecast", tags=["Forecast"])
-
-
-def _data_as_of_from_target(target_month: str | None) -> str | None:
-    """'June 2026' -> 'May 2026' (the forecast is always for the month after the latest data)."""
-    if not target_month:
-        return None
-    d = datetime.strptime(target_month, "%B %Y")
-    y, m = (d.year - 1, 12) if d.month == 1 else (d.year, d.month - 1)
-    return datetime(y, m, 1).strftime("%B %Y")
 
 
 @router.get("/{commodity_id}", response_model=schemas.ForecastDetailOut)
@@ -130,52 +115,9 @@ def get_all_forecasts(
     db: Session = Depends(get_db),
 ):
     """
-    Returns forecasts for all commodities. Powers the dashboard overview.
+    Forecasts + today's estimates for every commodity. Powers the dashboard.
 
-    Cached per commodity, per calendar day (see app/services/forecast_cache.py) -
-    only the first request of the day for a given commodity actually recomputes
-    it; everything after that is a straight DB read of the cached row.
+    Built in ~9 database queries and kept in memory for 10 minutes
+    (app/services/dashboard.py), so most visits don't touch the database.
     """
-    commodities = db.query(models.Commodity).order_by(models.Commodity.id).limit(limit).all()
-    results = []
-
-    def with_extras(entry: dict, c) -> dict:
-        # category for dashboard filtering + today's estimated price (not cached:
-        # it can change whenever a new crowd report arrives)
-        nc = compute_nowcast(c.id, db)
-        return {
-            **entry,
-            "category": c.category,
-            "unit": c.unit,
-            "nowcast_price": nc["price"] if nc else None,
-            "nowcast_as_of": nc["as_of"] if nc else None,
-            "nowcast_method": nc["method"] if nc else None,
-        }
-
-    for c in commodities:
-        cached = get_cached_forecast(c.id, db)
-        if cached:
-            results.append(with_extras({
-                "commodity_id": c.id,
-                "commodity": c.name,
-                **cached,
-                "data_as_of": _data_as_of_from_target(cached.get("target_month")),
-            }, c))
-            continue
-
-        r = compute_forecast(c.id, db)
-        if r:
-            entry = {
-                "commodity_id": c.id,
-                "commodity":    c.name,
-                "direction":    r["direction"],
-                "forecast_pct": r["forecast_pct"],
-                "confidence":   r["confidence"],
-                "buying_advice": r["buying_advice"],
-                "current_price": r["current_price"],
-                "target_month": r["target_month"],
-                "data_as_of":   r.get("data_as_of"),
-            }
-            save_forecast_to_cache(c.id, r["target_month"], entry, db)
-            results.append(with_extras(entry, c))
-    return results
+    return get_dashboard(db)[:limit]

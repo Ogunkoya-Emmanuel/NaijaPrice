@@ -1,0 +1,33 @@
+# Keeps the backend on Render's free plan from falling asleep.
+#
+# Why: Render free web services sleep after 15 minutes without visitors, and
+# the next visitor waits 30-60 s while it wakes. Visiting /health every
+# 10 minutes keeps it awake.
+#
+# Why only 6am-midnight Lagos time: Render's free plan has ~750 instance
+# hours per MONTH for the whole account. 24/7 would use ~744 of them and
+# starve your other services. 18 h/day uses ~560. (Lagos = UTC+1, so
+# 05:00-22:59 UTC.) At night the first visitor waits, but the dashboard
+# shows its saved copy instantly anyway.
+#
+# Notes: GitHub may run scheduled jobs a few minutes late at busy times, and
+# pauses schedules in repositories with no activity for 60 days (re-enable it
+# under the Actions tab). Run it by hand any time: Actions -> Keep backend
+# awake -> Run workflow.
+name: Keep backend awake
+
+on:
+  schedule:
+    - cron: "*/10 5-22 * * *"
+  workflow_dispatch:
+
+env:
+  BACKEND_URL: https://naijaprice-api.onrender.com
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Ping the backend health check
+        run: curl -fsS --retry 3 --retry-delay 20 --max-time 90 "$BACKEND_URL/health"

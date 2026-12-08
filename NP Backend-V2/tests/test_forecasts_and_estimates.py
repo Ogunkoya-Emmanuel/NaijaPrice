@@ -69,3 +69,35 @@ def test_migrations_match_models(db_setup):
 def test_responses_are_compressed(client, ids):
     r = client.get(f"/prices/trends/{ids['beans']}", headers={"Accept-Encoding": "gzip"})
     assert r.headers.get("content-encoding") == "gzip"
+
+
+def test_dashboard_uses_a_handful_of_queries_and_then_memory(client):
+    # Regression guard: the dashboard used to run 169-541 queries (25-80 s on Render).
+    from sqlalchemy import event
+    from app.database import engine
+    count = {"n": 0}
+
+    def on_query(*_a, **_k):
+        count["n"] += 1
+
+    event.listen(engine, "before_cursor_execute", on_query)
+    try:
+        assert len(client.get("/forecast/batch/all").json()) == 42
+        first = count["n"]
+        count["n"] = 0
+        client.get("/forecast/batch/all")
+        second = count["n"]
+    finally:
+        event.remove(engine, "before_cursor_execute", on_query)
+    assert first <= 12, f"dashboard ran {first} queries"
+    assert second == 0, "second visit should come from memory"
+
+
+def test_dashboard_matches_single_item_calculations(client, db):
+    from app.services.ml_forecast_engine import compute_forecast
+    from app.services.nowcast import compute_nowcast
+    for row in client.get("/forecast/batch/all").json():
+        one = compute_forecast(row["commodity_id"], db)
+        assert one["forecast_pct"] == row["forecast_pct"] and one["confidence"] == row["confidence"]
+        nc = compute_nowcast(row["commodity_id"], db)
+        assert (nc["price"] if nc else None) == row["nowcast_price"]
