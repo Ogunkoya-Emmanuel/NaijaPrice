@@ -1,25 +1,17 @@
-"""
-Checks run on every crowd-submitted price, before it's saved.
+"""Checks run on every crowd-submitted price before it is saved.
 
-REJECTED outright (HTTP 429, nothing saved):
-  1. Speed limits - one device may submit at most N prices per hour, one IP
-     at most M per hour (IP limit is looser because many people share a
-     mobile-carrier IP).
-  2. Double-submit - the SAME person sending the same price for the same
-     item and market within 90 seconds (a double tap / retried request).
-     Scoped to the person, so two different shoppers who both see N1,400
-     aren't blocked.
+Rejected (HTTP 429, nothing saved):
+  1. Rate limits per device and per IP (the IP limit is higher because many
+     users share a mobile-carrier IP).
+  2. Duplicate: the same person sending the same price for the same item and
+     market within 90 seconds.
 
-SAVED BUT FLAGGED (kept for review, not counted in prices):
-  3. Price band (Fix 2) - compared with the item's recent "normal" price in
-     the SAME CITY (robust median of other people's reports). More than
-     city_price_band_pct (default 40%) away -> flagged. If the city doesn't
-     have enough reports yet, compared with the NBS national average using a
-     wider band (default 60%), since national averages hide city differences.
-  4. Burst - an unusual number of reports for one item at one market in
-     5 minutes. Could be a genuine market-day rush, so flagged, not rejected.
-
-Flagged rows are excluded from every price calculation (trust_score.py).
+Saved but flagged (excluded from price calculations):
+  3. Price band: more than city_price_band_pct from the item's recent median
+     in the same city. With too few city reports, compared with the NBS
+     national average using national_price_band_pct.
+  4. Burst: an unusual number of reports for one item at one market within
+     5 minutes.
 """
 from datetime import datetime, timedelta
 from sqlalchemy.orm import Session

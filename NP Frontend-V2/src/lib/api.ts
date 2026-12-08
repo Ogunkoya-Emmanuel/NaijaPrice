@@ -55,7 +55,6 @@ export interface Forecast {
   /** Month of the latest official NBS food price the forecast is built on, e.g. "May 2026" */
   data_as_of?: string;
   components?: ForecastComponents;
-  // backend field is month_pct_change (was read as mom_pct, which left the table blank)
   yoy_breakdown?: Array<{ year: number; month_pct_change: number | null }>;
   last_updated?: string;
   dominant_driver?: string;
@@ -218,11 +217,77 @@ export interface PriceSubmissionResult {
   replaced_previous?: boolean;
 }
 
+// ── Request cache ───────────────────────────────────────────────────────────
+// In-memory for the session, optionally persisted to localStorage.
+// Concurrent requests for the same key share one fetch.
+type Entry = { at: number; promise: Promise<any> };
+const memory = new Map<string, Entry>();
+const STORE_PREFIX = "naijaprice_cache_";
+
+function remembered<T>(key: string, maxAgeMs: number, load: () => Promise<T>, keepOnDevice = false): Promise<T> {
+  const hit = memory.get(key);
+  if (hit && Date.now() - hit.at < maxAgeMs) return hit.promise;
+  const promise = load().then((value) => {
+    if (keepOnDevice) {
+      try {
+        localStorage.setItem(STORE_PREFIX + key, JSON.stringify(value));
+      } catch {
+        /* storage full/blocked */
+      }
+    }
+    return value;
+  });
+  promise.catch(() => memory.delete(key)); // never remember failures
+  memory.set(key, { at: Date.now(), promise });
+  return promise;
+}
+
+/** The copy saved on this device from an earlier visit (may be out of date), or null. */
+export function savedCopy<T>(key: string): T | null {
+  try {
+    const raw = localStorage.getItem(STORE_PREFIX + key);
+    return raw ? (JSON.parse(raw) as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Forget remembered crowd prices (call after submitting a price). */
+export function forgetCrowdPrices() {
+  for (const key of memory.keys()) if (key.startsWith("map:") || key.startsWith("compare:")) memory.delete(key);
+}
+
+function toTrend(data: any): Trend {
+  return {
+    ...data,
+    points: (data.data_points ?? []).map((p: any) => ({
+      date: p.date,
+      price_ngn: p.avg_price_ngn,
+      mom_pct: p.mom_pct,
+      source: p.source,
+    })),
+  };
+}
+
+/** Price history saved on this device from an earlier visit, shown while the fresh copy loads. */
+export function savedTrend(id: string | number): Trend | null {
+  const raw = savedCopy<any>(`trends:${id}`);
+  return raw ? toTrend(raw) : null;
+}
+
+const HOUR = 60 * 60 * 1000;
+const MINUTE = 60 * 1000;
+
 export const api = {
-  commodities: () => req<Commodity[]>("/commodities/"),
+  commodities: () => remembered("commodities", HOUR, () => req<Commodity[]>("/commodities/"), true),
   commodity: (id: string | number) => req<Commodity>(`/commodities/${id}`),
   markets: (city?: string) =>
-    req<Market[]>(`/markets/${city ? `?city=${encodeURIComponent(city)}` : ""}`),
+    remembered(
+      `markets:${city ?? "all"}`,
+      HOUR,
+      () => req<Market[]>(`/markets/${city ? `?city=${encodeURIComponent(city)}` : ""}`),
+      true
+    ),
   submitPrice: (body: {
     commodity_id: number;
     market_id: number;
@@ -233,24 +298,20 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
       headers: { "X-Device-Id": getDeviceId() },
+    }).then((res) => {
+      forgetCrowdPrices(); // so the new report shows up straight away
+      return res;
     }),
   compare: (commodityId: number, city: string) =>
     req<any>(
       `/prices/compare?commodity_id=${commodityId}&city=${encodeURIComponent(city)}`
     ).then((data) => data.markets ?? []),
   trends: (id: string | number) =>
-    req<any>(`/prices/trends/${id}`).then((data) => ({
-      ...data,
-      points: (data.data_points ?? []).map((p: any) => ({
-        date: p.date,
-        price_ngn: p.avg_price_ngn,
-        mom_pct: p.mom_pct,
-        source: p.source,
-      })),
-    })),
+    remembered(`trends:${id}`, 10 * MINUTE, () => req<any>(`/prices/trends/${id}`), true).then(toTrend),
   latest: (id: string | number) => req(`/prices/latest/${id}`),
   nowcast: (id: string | number) => req<Nowcast>(`/prices/nowcast/${id}`),
-  anomalies: (id: string | number) => req<AnomalyResponse>(`/prices/anomalies/${id}`),
+  anomalies: (id: string | number) =>
+    remembered(`anomalies:${id}`, 10 * MINUTE, () => req<AnomalyResponse>(`/prices/anomalies/${id}`)),
   forecast: (id: string | number) =>
     req<any>(`/forecast/${id}`).then((item) => ({
       ...item,
@@ -269,7 +330,9 @@ export const api = {
     ),
   modelPerformance: () => req<ModelPerformance>("/forecast/meta/model-performance"),
   mapMarkets: (commodityId?: number) =>
-    req<MapResponse>(`/map/markets${commodityId ? `?commodity_id=${commodityId}` : ""}`),
+    remembered(`map:${commodityId ?? "all"}`, MINUTE, () =>
+      req<MapResponse>(`/map/markets${commodityId ? `?commodity_id=${commodityId}` : ""}`)
+    ),
   optimizeBudget: (payload: { budget_ngn: number; city: string; items: BudgetItemInput[] }) =>
     req<BudgetResult>("/budget/optimize", { method: "POST", body: JSON.stringify(payload) }),
 };

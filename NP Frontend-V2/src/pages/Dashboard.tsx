@@ -15,9 +15,7 @@ function DirectionIcon({ direction }: { direction?: string }) {
   return <Minus size={16} className={cls} />;
 }
 
-// Last dashboard shown on this device. On the next visit it appears instantly
-// while fresh numbers load in the background, so nobody stares at a blank
-// screen (e.g. while a sleeping free-tier server wakes up).
+// Last dashboard data, shown immediately while fresh data loads
 const SAVED_KEY = "naijaprice_dashboard_v1";
 
 function loadSaved(): { data: Forecast[]; savedAt: string } | null {
@@ -45,9 +43,8 @@ export default function Dashboard() {
   const [data, setData] = useState<Forecast[] | null>(saved?.data ?? null);
   const [savedAt, setSavedAt] = useState<string | null>(saved?.savedAt ?? null);
   const [error, setError] = useState<string | null>(null);
-  // "loading" = nothing to show yet; "refreshing" = showing saved data while fetching
+  // true only when there is no saved copy to show
   const [loading, setLoading] = useState(!saved);
-  const [refreshing, setRefreshing] = useState(true);
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState<string>("All");
   const watchlist = useWatchlist();
@@ -57,7 +54,6 @@ export default function Dashboard() {
   useEffect(() => {
     let cancelled = false;
     setError(null);
-    setRefreshing(true);
     api
       .forecastAll()
       .then((res) => {
@@ -73,13 +69,11 @@ export default function Dashboard() {
       })
       .catch((e) => {
         if (cancelled) return;
-        // If we're already showing saved prices, keep them and say so quietly
         setError(e.message || "Failed to load forecasts");
       })
       .finally(() => {
         if (cancelled) return;
         setLoading(false);
-        setRefreshing(false);
       });
     return () => {
       cancelled = true;
@@ -146,12 +140,6 @@ export default function Dashboard() {
               Forecasts use official NBS food prices up to {data[0].data_as_of}.
             </p>
           )}
-          {refreshing && data && (
-            <p className="text-amber text-xs mt-1 flex items-center gap-1.5">
-              <span className="inline-block w-2 h-2 rounded-full bg-amber animate-pulse" />
-              Updating prices… (showing your last saved copy{savedAt ? ` from ${timeAgo(savedAt)}` : ""})
-            </p>
-          )}
         </div>
         <select
           value={city}
@@ -173,7 +161,7 @@ export default function Dashboard() {
       )}
       {error && data && (
         <p className="text-text-secondary text-xs mb-6">
-          Couldn't refresh right now, so these are the prices saved {savedAt ? timeAgo(savedAt) : "earlier"}.
+          You seem to be offline. Showing prices from {savedAt ? timeAgo(savedAt) : "your last visit"}.
         </p>
       )}
 

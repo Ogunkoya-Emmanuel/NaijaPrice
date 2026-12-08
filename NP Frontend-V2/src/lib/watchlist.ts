@@ -1,5 +1,4 @@
-// Price watchlist, saved in this browser (no account needed).
-// "Tell me when beans drops below N1,300" - checked every time the dashboard opens.
+// Price watchlist stored in localStorage.
 import { useCallback, useEffect, useState } from "react";
 
 export interface WatchItem {

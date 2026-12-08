@@ -4,12 +4,9 @@ Revision ID: c4d5e6f7a8b9
 Revises: b3c1d2e4f5a6
 Create Date: 2026-12-08 08:00:00
 
-submitter_hash: salted hash of an anonymous per-device ID, so "verified"
-can mean 3 different people instead of 3 clicks from one person.
+submitter_hash: salted hash of an anonymous per-device ID.
 ip_hash: salted hash of the client IP, used only for rate limiting.
-
-Existing rows keep NULL; the price logic treats each NULL row as its own
-submitter, so old data behaves exactly as before.
+Existing rows keep NULL and are each treated as a separate submitter.
 """
 from typing import Sequence, Union
 

@@ -1,29 +1,16 @@
-"""
-Hybrid forecasting engine.
+"""Hybrid forecasting engine.
 
-Backtesting (see app/ml/train_model.py and app/ml/model_performance.json)
-showed the trained model beats the seasonal-naive baseline (lower MAE and
-better up/down/stable direction accuracy) on the 9 commodities with deep (2007-2026) price history, but is WORSE than the
-simple rule-based approach on the other 33 commodities that only have
-~18 months of NBS history to learn from.
-
-Rather than force one approach on everything, this module routes each
-commodity to whichever method was actually validated to work better for it:
+Backtesting (app/ml/model_performance.json) shows the trained model beats the
+seasonal-naive baseline on the 9 commodities with deep (2007-2026) history,
+but not on the 33 with ~18 months of history. So:
   - ML_ELIGIBLE commodities -> trained LightGBM model
-  - everything else         -> the original rule-based forecast_engine
-    (unchanged; kept because it demonstrably wins for thin-history commodities)
-
-This is a deliberate design choice, not a shortcut: claiming one model
-"solves" forecasting for all 42 commodities would be a weaker and less
-honest story than "we validated both approaches per commodity and use
-whichever wins."
+  - everything else         -> rule-based forecast_engine
 """
 import os
 import json
 import joblib
 import numpy as np
 from sqlalchemy.orm import Session
-from app import models
 from app.services.forecast_engine import compute_forecast as compute_rule_based_forecast
 from app.services.forecast_common import (
     get_next_month as _get_next_month,
@@ -66,12 +53,8 @@ def _load_performance():
 
 
 def compute_ml_forecast(commodity_id: int, db: Session, data: DbForecastData | None = None) -> dict | None:
-    """
-    ML path for the 9 deep-history commodities. Falls back to None (caller
-    then falls back to the rule-based engine) if the model or enough history
-    isn't available - this should never actually happen for the eligible
-    set, but fails safe rather than crashing an API request.
-    """
+    """ML forecast for an eligible commodity. Returns None if the model or
+    enough history is unavailable, so the caller can use the rule-based engine."""
     bundle = _load_model()
     if bundle is None:
         return None
@@ -104,9 +87,7 @@ def compute_ml_forecast(commodity_id: int, db: Session, data: DbForecastData | N
     is_lean = bool(harvest_row and harvest_row.is_lean_month)
     is_import = is_import_commodity(harvest_row)
 
-    # Fuel/FX change for the same month as the latest food price - this is
-    # exactly how the training features were built (build_features.py uses
-    # the as_of month), so the model sees inputs shaped like its training data.
+    # Fuel/FX change for the as_of month, matching the training features
     fuel_mom, _ = data.macro_change("fuel", current_row.date)
     fuel_trend = "rising" if fuel_mom > 2 else "falling" if fuel_mom < -2 else "stable"
 
@@ -137,9 +118,8 @@ def compute_ml_forecast(commodity_id: int, db: Session, data: DbForecastData | N
 
     perf = _load_performance() or {}
     deep_perf = perf.get("deep_history_9", {})
-    # Confidence = how often the model got this commodity's up/down/stable
-    # call right in the rolling backtest (never trained on the future).
-    # Falls back to the 9-commodity average, then to 60 if metrics are missing.
+    # Confidence = backtest direction accuracy for this commodity,
+    # else the group average, else 60.
     hit_rate = (perf.get("per_commodity_direction_accuracy", {}) or {}).get(commodity.name)
     if hit_rate is None:
         hit_rate = deep_perf.get("model_direction_accuracy_pct")
@@ -173,8 +153,7 @@ def compute_ml_forecast(commodity_id: int, db: Session, data: DbForecastData | N
             "fuel_adjustment": round(fuel_mom * 0.20, 2),
             "fx_adjustment": round(fx_mom * 0.50, 2) if is_import else 0.0,
         },
-        # Same-month history (e.g. every past June) - the evidence a shopper can
-        # eyeball; mirrors what the rule-based engine returns.
+        # Same-month history (e.g. every past June)
         "yoy_breakdown": [
             {"year": r.date.year, "month_pct_change": r.mom_pct}
             for r in nbs_rows
@@ -184,13 +163,9 @@ def compute_ml_forecast(commodity_id: int, db: Session, data: DbForecastData | N
 
 
 def compute_forecast(commodity_id: int, db: Session, data: DbForecastData | None = None) -> dict | None:
-    """
-    Main entry point used by the API. Routes to the trained model for the
-    9 validated commodities, falls back to the rule-based engine for
-    everything else (or if the ML path can't produce a result).
-    Pass a PreloadedForecastData to compute many commodities without
-    re-querying the database for each one.
-    """
+    """Routes to the trained model for ML_ELIGIBLE commodities and to the
+    rule-based engine otherwise. Pass a PreloadedForecastData to compute many
+    commodities without re-querying the database."""
     data = data or DbForecastData(db)
     commodity = data.commodity(commodity_id)
     if commodity and commodity.name in ML_ELIGIBLE_COMMODITIES:

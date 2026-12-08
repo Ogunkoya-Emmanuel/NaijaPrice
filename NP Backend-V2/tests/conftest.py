@@ -1,10 +1,8 @@
-"""
-Test setup. Runs against a REAL Postgres database (the app uses Postgres-only
-features), which it WIPES and rebuilds - so it refuses to run unless the
-database name contains "test".
+"""Test setup. Uses a real Postgres database, which is wiped and rebuilt, so
+the database name must contain "test".
 
-    # once: create an empty database, e.g.  createdb naijaprice_test
-    set TEST_DATABASE_URL=postgresql://user:pass@localhost:5432/naijaprice_test   (Windows: set / PowerShell: $env:)
+    createdb naijaprice_test
+    set TEST_DATABASE_URL=postgresql://user:pass@localhost:5432/naijaprice_test
     pytest -q
 """
 import os
@@ -72,7 +70,9 @@ def db(db_setup):
     s.execute(text("TRUNCATE price_submissions, forecasts_cache RESTART IDENTITY"))
     s.commit()
     from app.services.dashboard import clear_dashboard_cache
+    from app.services.response_cache import clear_all
     clear_dashboard_cache()  # the dashboard keeps results in memory between requests
+    clear_all()              # ...and so do other read-only answers
     yield s
     s.close()
 

@@ -1,7 +1,4 @@
-// Anonymous device ID, created once per browser and sent with price submissions.
-// It lets the server count "different people" (so one person can't fake a
-// verified price by submitting 3 times) without knowing who anyone is: it's a
-// random string, and the server only stores a salted hash of it.
+// Anonymous random device ID, sent with price submissions.
 
 const KEY = "naijaprice_device_id";
 let memoryFallback: string | null = null;

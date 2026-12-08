@@ -1,4 +1,4 @@
-"""Claude-written explanations, with a fake client (no real API calls, no cost)."""
+"""AI explanations, using a fake client (no real API calls)."""
 import httpx
 import anthropic
 import pytest

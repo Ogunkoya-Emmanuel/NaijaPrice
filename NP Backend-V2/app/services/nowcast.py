@@ -1,30 +1,18 @@
-"""
-Nowcasting: an estimate of what an item costs NOW, not at the last official
-survey.
+"""Nowcast: an estimate of an item's current price.
 
-Problem: NBS's Selected Food Price Watch (item-level prices) lags months
-behind - in December 2026 the latest is May 2026. But NBS's monthly CPI
-report, which includes a food price index, is out to October 2026.
+NBS item-level prices lag several months behind, while the CPI food index is
+more recent. The estimate uses, in order of preference:
 
-Two ways to estimate today's price, best first:
+1. Crowd: trust-weighted median of real, unflagged reports from the last
+   30 days, when at least MIN_CROWD_PEOPLE different people have reported.
 
-1. CROWD (when enough real people have reported in the last 30 days)
-   Trust-weighted median of real, non-demo reports from at least
-   MIN_CROWD_PEOPLE different people across all cities. This is a direct
-   measurement, so it wins when available.
-
-2. FOOD INFLATION (otherwise)
-   Take the last official price and grow it by the food index's month-on-month
-   changes since then:
+2. Food inflation: the last official price grown by the food index's
+   month-on-month changes since then:
 
        estimate = official price x (1 + m1/100) x (1 + m2/100) x ...
 
-   Example: beans N1,345 in May; food prices then rose +3.75%, +5.56%,
-   +1.02%, -1.55%, -0.75% (Jun-Oct) -> N1,345 x 1.081 = about N1,454 in October.
-
-   Honest limitation: this assumes the item moved like the AVERAGE food
-   basket. Tomatoes and onions swing far more than that, so this is a rough
-   guide, labelled as an estimate everywhere it's shown.
+   This assumes the item moved like the average food basket, so it is
+   always labelled as an estimate.
 """
 from datetime import datetime
 import numpy as np

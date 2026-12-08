@@ -11,7 +11,7 @@ def test_every_commodity_gets_a_forecast(client):
 
 
 def test_imported_items_get_an_exchange_rate_effect(client, ids):
-    # regression: the old seeder stored "nan" harvest months, so imports were treated as local
+    # "nan" harvest months must not make imported items look local
     for cid in (ids["rice_imported"], ids["wheat"]):
         comps = client.get(f"/forecast/{cid}").json()["components"]
         assert comps["fx_adjustment"] != 0
@@ -40,6 +40,9 @@ def test_nowcast_prefers_real_crowd_reports_and_ignores_demo(client, add_report,
     assert client.get(f"/prices/nowcast/{ids['beans']}").json()["method"] == "food_inflation"
     for i in range(5):
         add_report(ids["beans"], ids["lagos_markets"][i % 6], 1500, f"shopper{i}")
+    # add_report bypasses the API, so clear the crowd cache manually
+    from app.services.response_cache import clear_group
+    clear_group("crowd")
     n = client.get(f"/prices/nowcast/{ids['beans']}").json()
     assert n["method"] == "crowd" and n["price"] == 1500 and n["people"] == 5
 
@@ -72,7 +75,7 @@ def test_responses_are_compressed(client, ids):
 
 
 def test_dashboard_uses_a_handful_of_queries_and_then_memory(client):
-    # Regression guard: the dashboard used to run 169-541 queries (25-80 s on Render).
+    # The dashboard must stay within a small, fixed number of queries.
     from sqlalchemy import event
     from app.database import engine
     count = {"n": 0}

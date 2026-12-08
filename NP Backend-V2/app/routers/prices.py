@@ -1,6 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
-from typing import List, Optional
 from datetime import datetime, timedelta
 from app.database import get_db
 from app import models, schemas
@@ -28,20 +27,19 @@ def submit_price(payload: schemas.PriceSubmissionIn, request: Request, db: Sessi
     if not market:
         raise HTTPException(status_code=404, detail="Market not found")
 
-    # Who is this? (anonymous, hashed - see app/services/submitter.py)
+    # Anonymous, hashed submitter identity
     submitter_hash, ip_hash = submitter_hashes(request)
 
-    # Hard rejections: speed limits, and the same person double-submitting
+    # Rejections: rate limits and duplicates
     enforce_rate_limits(submitter_hash, ip_hash, db)
     reject_if_exact_duplicate(payload.commodity_id, payload.market_id, payload.price_ngn, submitter_hash, db)
 
-    # Soft checks: flag (but still save) prices far from the city's normal price, and bursts
+    # Flag (but still save) out-of-range prices and bursts
     is_flagged, flag_reason, reference = evaluate_submission(
         payload.commodity_id, market, payload.price_ngn, submitter_hash, db
     )
 
-    # Does this person already have a report for this item at this market?
-    # If so, this one replaces it (only each person's latest report counts).
+    # A newer report from the same person replaces their earlier one
     window_start = datetime.utcnow() - timedelta(days=30)
     replaced_previous = db.query(models.PriceSubmission.id).filter(
         models.PriceSubmission.commodity_id == payload.commodity_id,

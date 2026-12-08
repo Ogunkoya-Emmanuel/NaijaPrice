@@ -1,14 +1,9 @@
-"""
-Fake-price attack test: runs the same attacks against a running NaijaPrice API
-and prints what happened, so you can see the protections working.
+"""Runs a set of fake-price attacks against a running API and prints the results.
 
     python tools/attack_test.py http://localhost:8000
 
-Use a LOCAL / test database - it submits real (fake) prices. For the clearest
-results, first empty Mile 12 Market so it acts like a market nobody has reported yet:
+Use a local or test database. For clearer results, first empty Mile 12 Market:
     DELETE FROM price_submissions WHERE market_id = (SELECT id FROM markets WHERE name = 'Mile 12 Market');
-The beans "normal price" line is printed for reference; check yours with
-city_reference_price() if your data differs.
 """
 import json, sys, uuid, urllib.request as u, urllib.error
 

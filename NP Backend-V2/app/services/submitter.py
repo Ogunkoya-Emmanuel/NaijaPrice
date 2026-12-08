@@ -1,17 +1,11 @@
-"""
-Anonymous submitter identity (Fix 1: count people, not reports).
+"""Anonymous submitter identity.
 
-The browser creates a random device ID once and sends it as the
-X-Device-Id header. We never store it raw: we store
-sha256(salt + ":device:" + id), which
+The browser sends a random device ID in the X-Device-Id header. Only
+sha256(salt + ":device:" + id) is stored, which distinguishes devices without
+being reversible or linkable to other sites.
 
-  - lets us tell "same device" from "different device", but
-  - can't be reversed into the original ID, and
-  - can't be matched against any other site's data (the salt is secret).
-
-The client IP is hashed the same way but used ONLY for speed limits.
-In Nigeria, MTN/Airtel/Glo put thousands of people behind one IP (carrier
-NAT), so IP can't be treated as "one person".
+The client IP is hashed the same way and used only for rate limits, since
+mobile carriers put many users behind one IP.
 """
 import hashlib
 import re
@@ -27,13 +21,10 @@ def _hash(kind: str, value: str) -> str:
 
 
 def client_ip(request: Request) -> str:
-    """
-    Real client IP behind `trusted_proxy_count` reverse proxies.
+    """Client IP behind `trusted_proxy_count` reverse proxies.
 
-    Proxies APPEND the address they saw to X-Forwarded-For, so the trustworthy
-    entry is counted from the RIGHT. Anything further left was supplied by the
-    client and could be made up - never trust the leftmost value.
-    """
+    Proxies append to X-Forwarded-For, so the trusted entry is counted from
+    the right; values further left are client-supplied."""
     n = get_settings().trusted_proxy_count
     xff = request.headers.get("x-forwarded-for", "")
     parts = [p.strip() for p in xff.split(",") if p.strip()]
@@ -45,10 +36,8 @@ def client_ip(request: Request) -> str:
 def submitter_hashes(request: Request) -> tuple[str, str]:
     """Returns (submitter_hash, ip_hash) for this request.
 
-    No valid X-Device-Id header (e.g. someone scripting the API directly)?
-    Fall back to IP + browser signature, so they still count as one submitter
-    rather than an unlimited number of anonymous ones.
-    """
+    Without a valid X-Device-Id, falls back to IP + user agent so the caller
+    still counts as a single submitter."""
     ip = client_ip(request)
     ip_hash = _hash("ip", ip)
 

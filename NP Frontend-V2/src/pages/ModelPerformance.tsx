@@ -21,8 +21,7 @@ const fmt = (v: number | undefined, digits = 1, suffix = "") =>
   v == null ? "—" : `${v.toFixed(digits)}${suffix}`;
 
 function BucketCard({ title, subtitle, bucket }: { title: string; subtitle: string; bucket: Bucket }) {
-  // Lower MAE = smaller average miss. Direction accuracy = how often the
-  // up / down / stable call was right (what a shopper actually acts on).
+  // MAE: average error. Direction accuracy: share of correct up/down/stable calls.
   const modelWins = bucket.model_mae < bucket.baseline_mae;
 
   return (

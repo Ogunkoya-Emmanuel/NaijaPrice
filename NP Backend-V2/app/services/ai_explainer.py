@@ -1,13 +1,8 @@
-"""
-Plain-language forecast explanations.
+"""Plain-language forecast explanations.
 
-Written by Claude (Anthropic API) when ANTHROPIC_API_KEY is set; otherwise, or
-if the call fails or times out, by the template functions at the bottom of
-this file - so a forecast page never breaks because of the AI service.
-
-Cost/speed: explanations are cached once per item per day (forecast_cache.py),
-so at most ~42 short calls a day. The default model is Claude Haiku, the
-fastest and cheapest Claude model, which is plenty for two friendly sentences.
+Generated with the Anthropic API when ANTHROPIC_API_KEY is set. Without a key,
+or if the call fails or times out, the template functions below are used.
+Explanations are cached once per item per day (forecast_cache.py).
 """
 import logging
 import anthropic
@@ -20,8 +15,7 @@ _client: anthropic.Anthropic | None = None
 
 
 def _get_client() -> anthropic.Anthropic:
-    """One shared client (reuses the HTTP connection). Short timeout and a
-    single retry: a shopper shouldn't wait long - the template is fine."""
+    """Shared client with a short timeout and a single retry."""
     global _client
     if _client is None:
         _client = anthropic.Anthropic(
@@ -87,8 +81,7 @@ _STABLE_TEMPLATES = [
     ),
 ]
 
-# Reason phrases per dominant driver, used both by the rule-based fallback
-# and given to the LLM as the thing it should actually anchor its explanation on
+# Reason phrases per dominant driver, used by the templates and the prompt
 _UP_REASONS = {
     "lean_season": "lean season is approaching and supply is tightening",
     "fuel_cost": "rising fuel prices are pushing up transport costs",
@@ -105,12 +98,8 @@ _DOWN_REASONS = {
 
 
 def determine_dominant_driver(components: dict, is_harvest: bool, is_lean: bool) -> str:
-    """
-    Picks whichever signal contributed the most to the forecast, by
-    absolute magnitude. Harvest/lean season is reported under its own
-    driver name (rather than the generic "harvest_adjustment") since
-    that's the more useful label for a shopper-facing explanation.
-    """
+    """Returns the signal with the largest absolute contribution. Harvest and
+    lean season are reported under their own driver names."""
     seasonal = abs(components.get("seasonal_signal", 0.0))
     harvest  = abs(components.get("harvest_adjustment", 0.0))
     fuel     = abs(components.get("fuel_adjustment", 0.0))
@@ -121,7 +110,7 @@ def determine_dominant_driver(components: dict, is_harvest: bool, is_lean: bool)
         "fuel_cost": fuel,
         "exchange_rate": fx,
     }
-    # harvest/lean adjustment only "wins" as a driver if it's actually active this month
+    # harvest/lean only counts when active this month
     if is_harvest:
         magnitudes["harvest_season"] = harvest
     elif is_lean:
@@ -215,8 +204,7 @@ def _rule_based_explanation(
     dominant_driver: str,
 ) -> str:
     import hashlib
-    # Use commodity name to consistently pick the same template per commodity
-    # so it doesn't rotate on every request, but different commodities get different phrasing
+    # Same template per commodity, varied across commodities
     idx = int(hashlib.md5(commodity.encode()).hexdigest(), 16) % 3
 
     if direction == "up":

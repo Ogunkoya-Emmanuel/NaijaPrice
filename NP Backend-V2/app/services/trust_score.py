@@ -1,37 +1,20 @@
-"""
-Turns raw crowd submissions into a trustworthy market price.
+"""Turns crowd submissions into a trusted market price.
 
-Three steps, in this order:
+1. One vote per person: only each submitter's latest report for a market
+   counts. Rows without a submitter_hash each count as a separate person.
 
-1. ONE VOTE PER PERSON (Fix 1)
-   Each submitter's LATEST report for a market counts; their earlier ones
-   are dropped. Re-submitting therefore corrects a typo instead of adding
-   weight. Old rows with no submitter_hash count as their own person each,
-   so pre-existing data behaves as before.
+2. Outlier removal with the median absolute deviation (MAD):
+   robust z = 0.6745 * |x - median| / MAD, dropped if z > 3.5
+   (Iglewicz & Hoaglin). MAD is floored at 5% of the median.
 
-2. ROBUST OUTLIER REMOVAL (Fix 3)
-   Uses the median absolute deviation (MAD) instead of mean +/- 2 standard
-   deviations. Fake prices drag the mean and inflate the SD, so they hide
-   inside a mean/SD band. The median and MAD only look at the middle of the
-   data, so a minority of fakes can't move the yardstick they're measured
-   with. Rule (Iglewicz & Hoaglin): robust z = 0.6745 * |x - median| / MAD,
-   drop anything above 3.5 (MAD floored at 5% of the median - see below).
+3. Trust-weighted median: each person's vote is weighted by
+   contributor_trust (0.6 for a new device, up to 1.0).
 
-3. TRUST-WEIGHTED MEDIAN (contributor trust scores)
-   Each person's vote is weighted by their track record (see
-   contributor_trust): a brand-new device counts 0.6, rising to 1.0 as its
-   earlier reports (older than a day) prove clean; devices whose reports
-   keep getting flagged count less. The market price is the weighted median.
+4. Verified: at least MIN_CONTRIBUTORS people remain after steps 1-2 and
+   their weights sum to at least MIN_TOTAL_TRUST.
 
-4. VERIFIED = AT LEAST 3 DIFFERENT PEOPLE *AND* ENOUGH TOTAL TRUST
-   A price is only shown once 3+ different people remain after steps 1-2
-   AND their trust adds up to at least MIN_TOTAL_TRUST (2.0). Three brand-new
-   phones (3 x 0.6 = 1.8) are not enough on their own; four are, or three
-   with some history.
-
-Limitation, stated honestly: if fakes are MORE than half of the people
-reporting at a market, they become the median and no statistic can tell.
-That's what the city price band in spam_detection.py (Fix 2) is for.
+If fakes are more than half of the reporters at a market they become the
+median; the city price band in spam_detection.py covers that case.
 """
 import numpy as np
 from typing import Iterable, List
@@ -48,9 +31,9 @@ MIN_TOTAL_TRUST = 2.0  # and their trust weights must add up to at least this
 TRUST_NEW = 0.6          # a device with no track record
 TRUST_STEP = 0.1         # + per earlier clean report (older than TRUST_AGE_HOURS)
 TRUST_FLOOR = 0.2
-TRUST_AGE_HOURS = 24     # reports must be this old to build trust (no instant farming)
+TRUST_AGE_HOURS = 24     # reports must be this old to build trust
 TRUST_LOOKBACK_DAYS = 90
-MIN_SUBMISSIONS = MIN_CONTRIBUTORS  # old name, still imported elsewhere
+MIN_SUBMISSIONS = MIN_CONTRIBUTORS
 MAD_Z_THRESHOLD = 3.5
 
 
@@ -58,17 +41,10 @@ MAD_FLOOR_PCT = 5.0  # the "typical spread" is never assumed smaller than 5% of 
 
 
 def robust_inlier_mask(values: Iterable[float], z_threshold: float = MAD_Z_THRESHOLD) -> np.ndarray:
-    """
-    True for values that are NOT outliers by the MAD rule:
+    """True for values that are not outliers:
         robust z = 0.6745 x |price - median| / spread,   drop if z > 3.5
-    where spread = MAD, but never less than 5% of the median.
-
-    Why the 5% floor: if most people report almost the same price (N1,300,
-    N1,301, N1,302) the MAD is ~N1, and an honest N1,310 would score z = 5.7
-    and be thrown away. Real sellers differ by more than that. With the floor,
-    a price is only dropped if it's more than about 26% (3.5 / 0.6745 x 5%)
-    from the middle - fakes far away are still caught.
-    """
+    where spread = max(MAD, 5% of the median). The floor stops near-identical
+    prices from producing a tiny MAD that rejects honest small differences."""
     arr = np.asarray(list(values), dtype=float)
     if len(arr) < 3:
         return np.ones(len(arr), dtype=bool)
@@ -95,18 +71,11 @@ def latest_vote_per_person(rows: List[models.PriceSubmission]) -> List[models.Pr
 
 
 def contributor_trust(db: Session, submitter_hashes: Iterable[str]) -> dict[str, float]:
-    """
-    Trust weight for each submitter, from their own history:
+    """Trust weight for each submitter:
 
         weight = min(1, 0.6 + 0.1 x clean reports older than 24h)
-                 x (1 - 0.75 x share of their reports that got flagged)
-        (never below 0.2)
-
-    Why "older than 24h": otherwise someone could instantly build trust by
-    firing off a batch of believable prices. Why the flagged share: someone
-    whose prices keep landing far from everyone else's is probably careless
-    or dishonest, so their vote counts less.
-    """
+                 x (1 - 0.75 x share of their reports that were flagged)
+        (minimum 0.2)"""
     hashes = [h for h in set(submitter_hashes) if h]
     if not hashes:
         return {}
@@ -140,7 +109,7 @@ def contributor_trust(db: Session, submitter_hashes: Iterable[str]) -> dict[str,
 
 
 def vote_weight(row: models.PriceSubmission, trust: dict[str, float]) -> float:
-    # Demo rows and old rows without a device ID keep full weight (previous behaviour).
+    # Demo rows and rows without a device ID keep full weight
     if row.is_demo or not row.submitter_hash:
         return 1.0
     return trust.get(row.submitter_hash, TRUST_NEW)
@@ -178,7 +147,7 @@ def aggregate_market(rows: List[models.PriceSubmission], trust: dict[str, float]
         "trust_total": round(float(weights.sum()), 2),
         "submission_count": len(rows),
         "outliers_removed": int((~mask).sum()),
-        # share of the counted people who are SIMULATED demo reports (0-1)
+        # share of counted people who are demo reports (0-1)
         "demo_share": round(sum(1 for v in kept_votes if v.is_demo) / len(kept_votes), 2),
         "last_updated": max(r.submitted_at for r in rows),
         "is_verified": True,
@@ -253,12 +222,9 @@ def city_reference_price(
     exclude_submitter: str | None = None,
     days_back: int = 30,
 ) -> float | None:
-    """
-    The "normal" price of an item in a city right now: robust median of each
-    person's latest report across all the city's markets, excluding the person
-    currently submitting (so they can't set their own yardstick). None if fewer
-    than MIN_CITY_REFERENCE_PEOPLE different people have reported.
-    """
+    """Recent median price of an item across a city's markets (one vote per
+    person, excluding the current submitter). None if fewer than
+    MIN_CITY_REFERENCE_PEOPLE people have reported."""
     rows = [s for s, _m in _recent_city_rows(commodity_id, city, db, days_back)
             if not (exclude_submitter and s.submitter_hash == exclude_submitter)]
     # one vote per person per market, across the city

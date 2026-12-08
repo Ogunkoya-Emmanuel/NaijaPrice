@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { LocateFixed, CheckCircle2, FlaskConical } from "lucide-react";
-import { api, type Commodity, type MapMarket } from "@/lib/api";
+import { api, savedCopy, type Commodity, type MapMarket } from "@/lib/api";
 import { distanceKm, getPosition } from "@/lib/geo";
 import { formatNaira, isMostlyDemo } from "@/lib/utils";
 import { Card, Badge, ErrorBox } from "@/components/ui";
@@ -9,14 +9,9 @@ const NEARBY_KM = 30; // markets within this distance count as "near you"
 
 type Ranked = MapMarket & { km: number };
 
-/**
- * "Cheapest market near me": asks the browser for the user's location (the
- * browser shows its own permission prompt), then ranks the tracked markets
- * within NEARBY_KM by price for the chosen item. The location never leaves
- * the phone - distances are worked out here, not on the server.
- */
+/** Ranks markets within NEARBY_KM by price. Location is used on the device only. */
 export default function NearMe() {
-  const [commodities, setCommodities] = useState<Commodity[]>([]);
+  const [commodities, setCommodities] = useState<Commodity[]>(() => savedCopy<Commodity[]>("commodities") ?? []);
   const [commodityId, setCommodityId] = useState<number | "">("");
   const [pos, setPos] = useState<{ lat: number; lon: number } | null>(null);
   const [ranked, setRanked] = useState<Ranked[] | null>(null);

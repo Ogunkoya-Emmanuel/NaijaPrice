@@ -1,5 +1,4 @@
-// Straight-line distance between two points on Earth (haversine formula), in km.
-// Good enough to rank markets by "how far from me"; road distance will be longer.
+// Haversine distance in km.
 export function distanceKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
   const R = 6371;
   const toRad = (d: number) => (d * Math.PI) / 180;

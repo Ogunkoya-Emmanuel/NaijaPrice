@@ -1,12 +1,10 @@
-"""
-Run from the project root (NP Backend-V2/):
+"""Run from NP Backend-V2/:
     python -m seed.seeder
 
-Safe to re-run any time - e.g. after dropping newer CSVs into ./data/:
-  - applies any pending Alembic migrations first
-  - inserts new months and UPDATES months that already exist (so a partial
-    month like "December, 5 trading days so far" gets corrected next run)
-  - replaces the simulated demo submissions with fresh ones
+Safe to re-run:
+  - applies pending Alembic migrations
+  - inserts new months and updates existing ones
+  - replaces the simulated demo submissions
 
 Expects these files in ./data/ (see data/DATA_SOURCES.md):
     nbs_food_prices_cleaned.csv
@@ -23,7 +21,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pandas as pd
 import numpy as np
-from datetime import date
 from sqlalchemy.orm import Session
 from app.database import SessionLocal
 from app import models
@@ -231,13 +228,8 @@ def seed_nbs_prices(db: Session, name_to_id: dict[str, int]):
 
 
 def seed_wb_backfill(db: Session, name_to_id: dict[str, int]):
-    """
-    Loads pre-2025 World Bank RTFP backfill for the 9 commodities that passed
-    the product-comparability check (see app/ml/build_features.py for the
-    full list and the exclusions). NBS data always takes priority when both
-    exist for the same commodity/month - this only fills the gap before NBS
-    coverage begins.
-    """
+    """Loads pre-2025 World Bank RTFP backfill for the 9 comparable commodities
+    (see app/ml/build_features.py). NBS rows take priority for the same month."""
     csv_path = os.path.join(DATA_DIR, "wb_rtfp_backfill_pre2025.csv")
     if not os.path.exists(csv_path):
         print(f"  SKIP wb_rtfp_backfill_pre2025.csv not found at {csv_path}")
@@ -288,7 +280,7 @@ def seed_wb_backfill(db: Session, name_to_id: dict[str, int]):
 def seed_pms_prices(db: Session):
     csv_path = os.path.join(DATA_DIR, "pms_fuel_national_monthly_cleaned.csv")
     if not os.path.exists(csv_path):
-        print(f"  SKIP pms_fuel_national_monthly_cleaned.csv not found")
+        print("  SKIP pms_fuel_national_monthly_cleaned.csv not found")
         return
 
     df = pd.read_csv(csv_path)
@@ -320,7 +312,7 @@ def seed_pms_prices(db: Session):
 def seed_exchange_rates(db: Session):
     csv_path = os.path.join(DATA_DIR, "nfem_exchange_rates_monthly_cleaned.csv")
     if not os.path.exists(csv_path):
-        print(f"  SKIP nfem_exchange_rates_monthly_cleaned.csv not found")
+        print("  SKIP nfem_exchange_rates_monthly_cleaned.csv not found")
         return
 
     df = pd.read_csv(csv_path)
@@ -354,7 +346,7 @@ def seed_exchange_rates(db: Session):
 def seed_harvest_calendar(db: Session, name_to_id: dict[str, int]):
     csv_path = os.path.join(DATA_DIR, "harvest_season_calendar.csv")
     if not os.path.exists(csv_path):
-        print(f"  SKIP harvest_season_calendar.csv not found")
+        print("  SKIP harvest_season_calendar.csv not found")
         return
 
     df = pd.read_csv(csv_path)
@@ -374,8 +366,7 @@ def seed_harvest_calendar(db: Session, name_to_id: dict[str, int]):
             )
             .first()
         )
-        # NOTE: missing harvest months must be stored as NULL, not str(NaN) == "nan" -
-        # the forecast engines read "no harvest months" as "imported item".
+        # Missing harvest months are stored as NULL ("imported item")
         fields = dict(
             is_harvest_month = bool(row["is_harvest_month"]),
             is_lean_month    = bool(row["is_lean_month"]),
@@ -401,7 +392,7 @@ def seed_harvest_calendar(db: Session, name_to_id: dict[str, int]):
 
 
 def seed_food_inflation(db: Session):
-    """NBS monthly food inflation (CPI report) - used to estimate today's prices."""
+    """NBS monthly food inflation (CPI report)."""
     csv_path = os.path.join(DATA_DIR, "nbs_food_inflation_monthly.csv")
     if not os.path.exists(csv_path):
         print("  SKIP nbs_food_inflation_monthly.csv not found")
@@ -428,20 +419,10 @@ def seed_food_inflation(db: Session):
 
 
 def seed_demo_submissions(db: Session, name_to_id: dict[str, int], market_map: dict, days_spread: int = 14):
-    """
-    SIMULATED price submissions, so the market comparison, map and budget
-    planner have something to show before real users submit prices.
-
-    Each one is the latest NBS national average for that item, grown by NBS
-    food inflation since then (see nowcast.py), +/-15%, dated
-    within the last `days_spread` days, and marked is_demo=True. They are NOT
-    real market observations - say so if you present them.
-
-    Re-running this deletes the previous demo rows first (real submissions are
-    never touched). Because the app only counts the last 30 days of
-    submissions, demo data disappears from the site ~2 weeks after seeding -
-    run `python -m seed.refresh_demo` before a demo/presentation.
-    """
+    """Simulated price submissions for the market comparison, map and budget
+    planner. Each is the latest NBS average grown by food inflation, +/-15%,
+    dated within the last `days_spread` days and marked is_demo=True.
+    Previous demo rows are replaced; real submissions are untouched."""
     import random
     from datetime import datetime, timedelta
 
@@ -459,16 +440,14 @@ def seed_demo_submissions(db: Session, name_to_id: dict[str, int], market_map: d
     latest_date = df["date"].max()
     df_latest = df[df["date"] == latest_date]
 
-    # Grow the last official prices by NBS food inflation since then, so demo
-    # prices look like today's prices rather than ones from months ago.
+    # Adjust the last official prices by food inflation since then
     from datetime import date as _date
     latest_d = _date.fromisoformat(str(latest_date)[:10])
     inflation_factor = 1.0
     for m in db.query(models.FoodInflation).filter(models.FoodInflation.date > latest_d).all():
         inflation_factor *= 1 + m.food_mom_pct / 100
 
-    # Every city that has markets (previously only 5 of the 8 cities got demo data,
-    # so Enugu, Benin City and Kaduna showed nothing but national estimates).
+    # Every city that has markets
     city_market_groups: dict[str, list] = {}
     for (name, city) in market_map:
         city_market_groups.setdefault(city, []).append((name, city))
@@ -503,8 +482,7 @@ def seed_demo_submissions(db: Session, name_to_id: dict[str, int], market_map: d
                         submitted_at  = submitted_at,
                         is_flagged    = False,
                         is_demo       = True,
-                        # each simulated report = a different simulated person,
-                        # so demo markets still reach "3 different people"
+                        # each simulated report gets its own simulated submitter
                         submitter_hash = demo_submitter_hash(count),
                     ))
                     count += 1
@@ -515,9 +493,7 @@ def seed_demo_submissions(db: Session, name_to_id: dict[str, int], market_map: d
 
 
 def run_migrations():
-    """Bring the schema up to date before seeding (replaces the old
-    Base.metadata.create_all(), which bypassed Alembic and left databases
-    that `alembic upgrade head` couldn't manage)."""
+    """Applies pending Alembic migrations before seeding."""
     from alembic.config import Config
     from alembic import command
     cfg = Config(os.path.join(PROJECT_ROOT, "alembic.ini"))
@@ -526,8 +502,7 @@ def run_migrations():
 
 
 def run():
-    # Show WHICH database is about to change (host only, never the password),
-    # so a test run can't silently hit the live database.
+    # Print the target host (never the password)
     from sqlalchemy.engine import make_url
     target = make_url(settings.database_url)
     print(f"Target database: {target.host or 'local socket'} / {target.database}")

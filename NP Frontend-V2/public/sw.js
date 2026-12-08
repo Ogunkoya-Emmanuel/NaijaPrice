@@ -1,15 +1,10 @@
 /*
- * NaijaPrice service worker - makes the app installable and usable offline.
- *
- * What gets saved on the phone, and how:
- *  - App code (/assets/*, hashed file names): saved the first time it loads,
- *    then served from the phone (cache-first). Saves data on every visit.
- *  - Pages: always try the network; if offline, show the saved app.
- *  - Price data from the API (GET only): try the network first so prices are
- *    fresh; if offline or the network fails, show the last saved copy.
- *    Price submissions (POST) are never cached.
- *
- * Bump VERSION to force everyone onto fresh caches after a big change.
+ * Service worker: installable app and offline support.
+ *  - /assets/* (hashed): cache-first
+ *  - page navigations: network, falling back to the cached app shell
+ *  - API GET requests: network-first, falling back to the last cached copy
+ *  - POST requests are never cached
+ * Bump VERSION to invalidate all caches.
  */
 const VERSION = "v1";
 const SHELL = `naijaprice-shell-${VERSION}`;
@@ -78,7 +73,7 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // API data (our backend is on another origin): fresh when online, saved copy when offline
+  // API data (separate origin): network-first
   const isApi = /\/(commodities|markets|prices|forecast|map|budget)\b/.test(url.pathname);
   if (isApi) event.respondWith(networkFirst(req, DATA));
 });

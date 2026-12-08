@@ -13,7 +13,7 @@ interface Row {
 
 let nextKey = 1;
 
-// The shopping list is saved in this browser so it's still there next visit.
+// Shopping list persisted in localStorage
 const STORAGE_KEY = "naijaprice_budget_plan";
 
 interface SavedPlan {

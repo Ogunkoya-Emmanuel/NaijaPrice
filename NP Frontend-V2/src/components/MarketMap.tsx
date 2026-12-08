@@ -5,8 +5,7 @@ import type { MapMarket } from "@/lib/api";
 import { formatNaira, peopleLabel, isMostlyDemo } from "@/lib/utils";
 import { CheckCircle2 } from "lucide-react";
 
-// Custom amber pin, built as an inline SVG string divIcon so we never depend
-// on leaflet's default marker image paths (which break under most bundlers).
+// Inline SVG pin (avoids leaflet's default marker image paths)
 function pinIcon(hasPrice: boolean) {
   const color = hasPrice ? "#F59E0B" : "#6B7280";
   const svg = `<svg width="26" height="34" viewBox="0 0 26 34" xmlns="http://www.w3.org/2000/svg">

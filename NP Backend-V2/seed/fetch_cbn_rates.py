@@ -1,16 +1,11 @@
-"""
-Download the official NFEM (USD/NGN) exchange rates from the Central Bank of
-Nigeria and rebuild both exchange-rate CSVs in ./data/.
+"""Downloads the NFEM (USD/NGN) exchange rates from the Central Bank of Nigeria
+and rebuilds both exchange-rate CSVs in ./data/.
 
     python -m seed.fetch_cbn_rates          # rewrite the CSVs
-    python -m seed.seeder                   # then load them into the database
+    python -m seed.seeder                   # load them into the database
 
-Source: the JSON feed behind https://www.cbn.gov.ng/rates/ExchRateByCurrency.html
-(https://www.cbn.gov.ng/api/GetAllNFEM_Rates). It returns every trading day
-since 2 Dec 2024. CBN's feed sometimes lists the same day twice; duplicates
-are dropped so they don't skew the monthly averages.
-
-Run this from your own computer - some cloud/server networks can't reach cbn.gov.ng.
+Source: https://www.cbn.gov.ng/api/GetAllNFEM_Rates (daily rates since
+2 Dec 2024). Duplicate days in the feed are dropped.
 """
 import os
 import sys

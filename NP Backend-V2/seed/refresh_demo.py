@@ -1,14 +1,11 @@
-"""
-Replace the simulated demo price submissions with freshly dated ones.
+"""Replaces the simulated demo submissions with freshly dated ones.
 
-Why: the site only counts submissions from the last 30 days, and the demo
-rows are dated within 14 days of when they were seeded. About a month after
-seeding, the market comparison, map prices and budget planner go empty.
-Run this before any demo or presentation:
+Only the last 30 days of submissions are counted, so demo data needs
+refreshing before a demo:
 
     python -m seed.refresh_demo
 
-Only rows with is_demo = TRUE are deleted; real user submissions are kept.
+Only rows with is_demo = TRUE are deleted.
 """
 import os
 import sys

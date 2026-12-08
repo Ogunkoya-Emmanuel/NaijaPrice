@@ -70,11 +70,9 @@ class PriceSubmission(Base):
     is_flagged    = Column(Boolean, default=False)
     flag_reason   = Column(String(50), nullable=True)  # e.g. "price_outlier", "submission_burst"
     is_demo       = Column(Boolean, nullable=False, default=False, server_default="false")  # simulated seed data, not a real report
-    # Salted SHA-256 of the submitter's anonymous device ID - lets us count
-    # "different people" without storing anything that identifies them.
+    # Salted SHA-256 of the anonymous device ID
     submitter_hash = Column(String(64), nullable=True, index=True)
-    # Salted SHA-256 of the client IP - used ONLY for speed limits, never as
-    # identity (many Nigerians share one mobile-carrier IP).
+    # Salted SHA-256 of the client IP (rate limiting only)
     ip_hash        = Column(String(64), nullable=True, index=True)
 
     commodity = relationship("Commodity", back_populates="submissions")
@@ -159,9 +157,7 @@ class ForecastCache(Base):
 
 
 class FoodInflation(Base):
-    """NBS monthly food inflation (from the CPI report). Comes out months
-    before the Selected Food Price Watch, so it's used to estimate today's
-    prices ("nowcast") - see app/services/nowcast.py."""
+    """NBS monthly food inflation (CPI report), used for nowcasting."""
     __tablename__ = "food_inflation"
 
     id           = Column(Integer, primary_key=True, index=True)

@@ -1,16 +1,8 @@
-"""
-The dashboard's "all commodities" data, built fast and kept in memory.
+"""Dashboard data for all commodities.
 
-1. FEW QUERIES: PreloadedForecastData loads everything for all 42 items in
-   about 9 queries; every forecast and price estimate is then worked out in
-   memory. (Before: 169-541 queries, one item at a time.)
-
-2. MEMORY CACHE: the finished list is kept in the server's memory for
-   CACHE_SECONDS. Within that window a dashboard visit doesn't touch the
-   database at all. The inputs change slowly (official data monthly, crowd
-   estimates only once 5+ real people report), so 10 minutes is plenty fresh.
-   After a Render free-tier sleep the memory is empty and the first visit
-   rebuilds it - which now takes a second or two instead of a minute.
+PreloadedForecastData loads everything in a handful of queries and every
+forecast is computed in memory. The finished list is kept in memory for
+CACHE_SECONDS.
 """
 import threading
 import time
@@ -58,8 +50,7 @@ def get_dashboard(db: Session) -> list[dict]:
     rows = _cache["rows"]
     if rows is not None and now - _cache["built_at"] < CACHE_SECONDS:
         return rows
-    # Only one request rebuilds at a time; others arriving meanwhile wait and
-    # then get the fresh copy instead of all rebuilding together.
+    # Only one request rebuilds at a time; others wait for its result.
     with _lock:
         if _cache["rows"] is not None and time.monotonic() - _cache["built_at"] < CACHE_SECONDS:
             return _cache["rows"]

@@ -1,11 +1,5 @@
-"""
-Map view backend.
-
-Markets already carry hardcoded lat/long from the seeder (25 markets
-across 8 cities - see seed/seeder.py MARKETS), so no geocoding step is
-needed here. This just assembles the response: plain market pins with
-no commodity filter, or pins annotated with each market's trusted
-crowd price for a given commodity when one is requested.
+"""Map view data: market pins, optionally with each market's trusted crowd
+price for a given commodity.
 """
 from datetime import datetime, timedelta
 from typing import Optional

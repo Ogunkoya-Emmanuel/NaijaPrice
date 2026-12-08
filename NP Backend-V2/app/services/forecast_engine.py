@@ -1,5 +1,4 @@
 from sqlalchemy.orm import Session
-from app import models
 from app.services.forecast_common import (
     get_next_month as _get_next_month,
     get_direction as _get_direction,
@@ -56,8 +55,7 @@ def compute_forecast(
         harvest_adj = 3.0
 
     # ── 3. Fuel price adjustment ──────────────────────────────────────────────
-    # Uses the fuel change for the same month as the latest food price
-    # (see forecast_common.macro_change_pct for why).
+    # Fuel change for the same month as the latest food price
     pms_change, _ = data.macro_change("fuel", current_row.date)
     fuel_adj   = round(pms_change * 0.20, 2)
     fuel_trend = "rising" if pms_change > 2 else "falling" if pms_change < -2 else "stable"

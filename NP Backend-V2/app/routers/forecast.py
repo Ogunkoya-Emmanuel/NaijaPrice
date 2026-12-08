@@ -31,8 +31,7 @@ def get_forecast(commodity_id: int, db: Session = Depends(get_db)):
         result["components"], result["is_harvest_month"], result["is_lean_month"]
     )
 
-    # The numbers are cheap to recompute; the AI explanation is not (network
-    # call + API quota), so it's cached once per commodity per day.
+    # The AI explanation is cached once per commodity per day.
     explanation = get_cached_explanation(commodity_id, db)
     if explanation is None:
         explanation = get_forecast_explanation(
@@ -73,12 +72,8 @@ def get_forecast(commodity_id: int, db: Session = Depends(get_db)):
 
 @router.get("/meta/model-performance")
 def get_model_performance(db: Session = Depends(get_db)):
-    """
-    Backtested accuracy for the trained forecasting model vs. a seasonal-naive
-    baseline, broken out by data-history depth. See app/ml/train_model.py for
-    how these numbers were produced (rolling time-based validation, never
-    trained on the future relative to what it predicts).
-    """
+    """Backtested accuracy of the forecasting model vs. a seasonal-naive
+    baseline, grouped by data-history depth (see app/ml/train_model.py)."""
     path = os.path.join(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ml", "model_performance.json"
     )
@@ -114,10 +109,5 @@ def get_all_forecasts(
     limit: int = Query(42, ge=1, le=100),
     db: Session = Depends(get_db),
 ):
-    """
-    Forecasts + today's estimates for every commodity. Powers the dashboard.
-
-    Built in ~9 database queries and kept in memory for 10 minutes
-    (app/services/dashboard.py), so most visits don't touch the database.
-    """
+    """Forecasts and current-price estimates for every commodity (dashboard)."""
     return get_dashboard(db)[:limit]

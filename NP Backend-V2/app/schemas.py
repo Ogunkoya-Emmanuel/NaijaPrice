@@ -137,7 +137,7 @@ class ForecastOut(BaseModel):
     is_harvest_month: bool
     is_lean_month: bool
     data_points_used: int
-    model_used: str = "rule_based"  # "ml" for the 9 backtested-and-validated commodities, else "rule_based"
+    model_used: str = "rule_based"  # "ml" or "rule_based"
     recent_anomaly: bool = False    # True if the latest NBS month-over-month move was a statistical outlier
 
 

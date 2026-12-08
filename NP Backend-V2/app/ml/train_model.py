@@ -1,15 +1,12 @@
-"""
-Trains a single pooled LightGBM model across all 42 commodities to forecast
+"""Trains one pooled LightGBM model across all 42 commodities to forecast
 next-month price % change, and backtests it with rolling time-based
 validation against a seasonal-naive baseline.
 
-Why one pooled model instead of 42 per-commodity models: most commodities
-only have ~18 months of NBS history, nowhere near enough to fit a model
-individually. Pooling lets the 9 commodities with deep (2007-2026) history
-teach the model general seasonal/fuel/FX price dynamics, which the other 33
-commodities then borrow via the `commodity` categorical feature.
+Most commodities have only ~18 months of NBS history, so a single pooled
+model (with `commodity` as a categorical feature) is used instead of one
+model per commodity.
 
-Run from NP Backend/:  python -m app.ml.train_model
+Run from NP Backend-V2/:  python -m app.ml.train_model
 """
 import pandas as pd
 import numpy as np
@@ -30,9 +27,8 @@ FEATURES = [
 
 
 def seasonal_naive_baseline(row, history_by_commodity):
-    """Baseline: predict this month's change = same-month average change in
-    prior years for this commodity (mirrors the old rule-based forecast_engine
-    logic), falling back to lag1 if no same-month history exists."""
+    """Baseline: same-month average change in prior years for this commodity,
+    falling back to lag1."""
     lag12 = row["lag12_mom_pct"]
     if pd.notna(lag12):
         return lag12
@@ -42,14 +38,10 @@ def seasonal_naive_baseline(row, history_by_commodity):
 
 
 def rolling_backtest(panel: pd.DataFrame, min_train_months: int = 24, step_months: int = 1):
-    """
-    Rolling-origin backtest: for each cutoff date, train on everything before
-    it, predict the very next available target date(s), slide forward.
-    Never trains on the future relative to what it's predicting.
-    """
+    """Rolling-origin backtest: train on everything before each cutoff,
+    predict the next target date(s), then move forward."""
     panel = panel.copy()
     panel["commodity_code"] = panel["commodity"].astype("category").cat.codes
-    codes_map = dict(enumerate(panel["commodity"].astype("category").cat.categories))
 
     unique_dates = sorted(panel["target_date"].unique())
     if len(unique_dates) < min_train_months + 2:
@@ -115,9 +107,7 @@ def _direction(x, threshold=3.0):
 
 
 def direction_accuracy(actual, pred):
-    """% of months where the predicted up/down/stable call matched what happened.
-    This is what a shopper actually acts on, and unlike MAPE it doesn't blow
-    up when the true change is close to 0%."""
+    """Share of months where the up/down/stable call matched the actual move."""
     return float(np.mean(_direction(actual) == _direction(pred)) * 100)
 
 
@@ -170,8 +160,7 @@ def summarize(results: pd.DataFrame) -> dict:
 
 
 def train_final_model(panel: pd.DataFrame):
-    """Trains on ALL available data for production use (after backtesting has
-    already validated the approach on held-out folds)."""
+    """Trains on all available data for production use."""
     panel = panel.copy()
     panel["commodity_code"] = panel["commodity"].astype("category").cat.codes
     codes_map = {v: k for k, v in dict(enumerate(panel["commodity"].astype("category").cat.categories)).items()}

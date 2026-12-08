@@ -4,17 +4,8 @@ Revision ID: 727f5320ff3c
 Revises:
 Create Date: 2026-09-04 13:16:11.680011
 
-Creates the schema as it stood when Alembic was introduced.
-
-This file used to be empty ("pass"), which only worked because the
-production database had already been created by Base.metadata.create_all()
-before Alembic was added and was then stamped at this revision. On a fresh
-database that meant `alembic upgrade head` crashed at the next migration
-(forecasts_cache didn't exist). Databases already stamped at this revision
-never re-run it, so filling it in is safe for production.
-
-Columns added by later migrations (forecasts_cache.current_price,
-price_submissions.is_demo) are deliberately NOT created here.
+Initial schema. Columns added by later migrations (forecasts_cache.current_price,
+price_submissions.is_demo, ...) are created there, not here.
 """
 from typing import Sequence, Union
 

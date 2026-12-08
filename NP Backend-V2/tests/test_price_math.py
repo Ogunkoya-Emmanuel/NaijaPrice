@@ -4,11 +4,10 @@ from app.services.trust_score import robust_inlier_mask, weighted_median, comput
 
 
 def test_mad_removes_fakes_that_hide_from_mean_and_sd():
-    # The worked example: 4 honest prices + 3 fakes. Mean +/- 2 SD keeps all
-    # three fakes; MAD removes exactly the fakes.
+    # 4 honest prices + 3 fakes: mean +/- 2 SD keeps the fakes, MAD removes them.
     prices = np.array([1300, 1320, 1340, 1350, 3000, 3000, 3000], dtype=float)
     mean, sd = prices.mean(), prices.std()
-    assert ((prices >= mean - 2 * sd) & (prices <= mean + 2 * sd)).all()  # old method keeps everything
+    assert ((prices >= mean - 2 * sd) & (prices <= mean + 2 * sd)).all()  # mean/SD keeps everything
     kept = prices[robust_inlier_mask(prices)]
     assert kept.tolist() == [1300, 1320, 1340, 1350]
 
@@ -19,7 +18,7 @@ def test_mad_handles_mostly_identical_prices():
 
 
 def test_close_honest_prices_are_not_thrown_out():
-    # Regression: three near-identical prices made MAD ~1 and dropped an honest N1,310
+    # Near-identical prices must not make MAD so small that an honest N1,310 is dropped
     assert robust_inlier_mask([1300, 1301, 1302, 1310]).all()
     # ...but a price far from the middle is still removed
     assert robust_inlier_mask([1300, 1301, 1302, 1310, 1800]).tolist() == [True, True, True, True, False]

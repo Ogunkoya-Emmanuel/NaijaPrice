@@ -40,12 +40,8 @@ def get_buying_advice(direction: str, is_harvest: bool, is_lean: bool) -> str:
 
 
 def is_import_commodity(harvest_row: Optional[models.HarvestCalendar]) -> bool:
-    """
-    An item with no local harvest months is treated as imported (its price
-    follows the exchange rate). The old seeder stored missing values as the
-    string "nan", which made every imported item look locally grown - this
-    treats those placeholder strings as missing too.
-    """
+    """An item with no local harvest months is treated as imported (its price
+    follows the exchange rate). Placeholder strings like "nan" count as missing."""
     if harvest_row is None:
         return True
     value = (harvest_row.harvest_months or "").strip().lower()
@@ -57,19 +53,12 @@ def _prev_month(d: date) -> date:
 
 
 def macro_change_pct(db: Session, model, column: str, as_of: date) -> tuple[float, date | None]:
-    """
-    Month-over-month % change of a monthly macro series (fuel price or
-    exchange rate) for the month the food data is "as of".
+    """Month-over-month % change of a macro series (fuel price or exchange rate)
+    for the month the food data is "as of", matching how the model's
+    training features were built. Falls back to the latest two rows when
+    that month isn't available.
 
-    Why as_of and not simply the latest row: the model was trained on
-    "fuel/FX change in the same month as the last known food price". If the
-    food data stops in May but FX data runs to December, using the
-    December change would feed the model a signal from 6 months later than
-    it ever saw in training. Falls back to the latest two rows only when
-    the as_of month isn't in the table at all.
-
-    Returns (pct_change, month_used).
-    """
+    Returns (pct_change, month_used)."""
     as_of = date(as_of.year, as_of.month, 1)
     cur = db.query(model).filter(model.date == as_of).first()
     prev = db.query(model).filter(model.date == _prev_month(as_of)).first()
@@ -89,16 +78,8 @@ def macro_change_pct(db: Session, model, column: str, as_of: date) -> tuple[floa
 
 
 # ── Data providers ────────────────────────────────────────────────────────────
-# The forecast and nowcast code asks a "data provider" for what it needs
-# instead of querying the database directly. Two versions:
-#
-#   DbForecastData        - fetches on demand. Used for one item (detail page).
-#   PreloadedForecastData - loads EVERYTHING for all items in ~9 queries up
-#                           front. Used for the dashboard.
-#
-# Why: the dashboard used to run 169-541 small queries (one item at a time).
-# Each query is a round trip to the database - ~0.15 s between Oregon and
-# Frankfurt - so the page took 25-80 s. Same answers, a handful of queries.
+#   DbForecastData        - fetches on demand (single commodity).
+#   PreloadedForecastData - loads data for all commodities up front (dashboard).
 
 from collections import defaultdict
 from datetime import datetime, timedelta
@@ -129,7 +110,7 @@ CROWD_WINDOW_DAYS = 30
 
 
 class DbForecastData:
-    """Fetches from the database when asked (and remembers within one request)."""
+    """Fetches from the database on demand (memoised within one request)."""
 
     def __init__(self, db: Session):
         self.db = db
@@ -189,7 +170,7 @@ class DbForecastData:
 
 
 class PreloadedForecastData(DbForecastData):
-    """Loads everything the dashboard needs for ALL commodities, in ~9 queries."""
+    """Loads everything the dashboard needs for all commodities up front."""
 
     def __init__(self, db: Session):
         super().__init__(db)

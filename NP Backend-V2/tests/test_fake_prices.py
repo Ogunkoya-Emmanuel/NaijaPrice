@@ -104,3 +104,28 @@ def test_client_ip_ignores_spoofed_entries():
     scope = {"type": "http", "headers": [(b"x-forwarded-for", b"6.6.6.6, 41.58.1.2")], "client": ("10.1.1.1", 1)}
     # with one trusted proxy, only the right-most entry (added by the proxy) is believed
     assert client_ip(Request(scope)) == "41.58.1.2"
+
+
+def test_crowd_answers_are_remembered_but_cleared_by_a_submission(client, submit, add_report, ids):
+    for person in ("p1", "p2", "p3"):
+        for k in range(5):
+            add_report(ids["wheat"], ids["oshodi"], 3000, person, days_ago=2 + k)
+        add_report(ids["beans"], ids["mile12"], 1300, person)
+    url = f"/prices/compare?commodity_id={ids['beans']}&city=Lagos"
+    first = client.get(url)
+    second = client.get(url)
+    assert first.headers["x-cache"] == "MISS" and second.headers["x-cache"] == "HIT"
+    assert submit(ids["beans"], ids["mile12"], 1320, dev(5)).status_code == 201
+    third = client.get(url)
+    assert third.headers["x-cache"] == "MISS"  # the new report is visible straight away
+    row = next(r for r in third.json()["markets"] if r["market_name"] == "Mile 12 Market")
+    assert row["contributor_count"] == 4
+
+
+def test_reference_data_is_cached_for_browsers_too(client, ids):
+    r = client.get(f"/prices/trends/{ids['beans']}")
+    assert "max-age=600" in r.headers["cache-control"]
+    assert client.get(f"/prices/trends/{ids['beans']}").headers["x-cache"] == "HIT"
+    # errors are never cached
+    assert client.get("/prices/trends/999999").status_code == 404
+    assert client.get("/prices/trends/999999").headers.get("x-cache") != "HIT"
