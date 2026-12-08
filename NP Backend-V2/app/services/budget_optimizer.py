@@ -5,7 +5,7 @@ Given a budget and a shopping list (commodity + quantity pairs), finds
 the cheapest way to buy the whole list in a given city.
 
 Price source priority per item, cheapest-first:
-  1. Verified crowd price (>= MIN_SUBMISSIONS trusted submissions at a
+  1. Verified crowd price (>= MIN_SUBMISSIONS different people reporting at a
      market in the city) - the real, current, market-level price.
   2. Unverified crowd price (fewer submissions, still not flagged as
      spam/outlier) - used but marked so the frontend can show a
@@ -59,7 +59,7 @@ def optimize_budget(budget_ngn: float, city: str, items: List[dict], db: Session
         if market_prices:
             best = market_prices[0]
             unit_price = best["median_price"]
-            source = "market_verified" if best["submission_count"] >= MIN_SUBMISSIONS else "market_unverified"
+            source = "market_verified" if best["contributor_count"] >= MIN_SUBMISSIONS else "market_unverified"
             market_id = best["market_id"]
             market_name = best["market_name"]
 

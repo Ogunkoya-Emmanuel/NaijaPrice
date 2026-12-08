@@ -69,6 +69,13 @@ class PriceSubmission(Base):
     submitted_at  = Column(DateTime(timezone=True), server_default=func.now())
     is_flagged    = Column(Boolean, default=False)
     flag_reason   = Column(String(50), nullable=True)  # e.g. "price_outlier", "submission_burst"
+    is_demo       = Column(Boolean, nullable=False, default=False, server_default="false")  # simulated seed data, not a real report
+    # Salted SHA-256 of the submitter's anonymous device ID - lets us count
+    # "different people" without storing anything that identifies them.
+    submitter_hash = Column(String(64), nullable=True, index=True)
+    # Salted SHA-256 of the client IP - used ONLY for speed limits, never as
+    # identity (many Nigerians share one mobile-carrier IP).
+    ip_hash        = Column(String(64), nullable=True, index=True)
 
     commodity = relationship("Commodity", back_populates="submissions")
     market    = relationship("Market", back_populates="submissions")
@@ -148,3 +155,17 @@ class ForecastCache(Base):
     commodity = relationship("Commodity", back_populates="forecasts")
 
     __table_args__ = (UniqueConstraint("commodity_id", "forecast_date", name="uq_forecast_commodity_date"),)
+
+
+
+class FoodInflation(Base):
+    """NBS monthly food inflation (from the CPI report). Comes out months
+    before the Selected Food Price Watch, so it's used to estimate today's
+    prices ("nowcast") - see app/services/nowcast.py."""
+    __tablename__ = "food_inflation"
+
+    id           = Column(Integer, primary_key=True, index=True)
+    date         = Column(Date, unique=True, nullable=False, index=True)
+    food_mom_pct = Column(Float, nullable=False)   # month-on-month % change of the food index
+    food_yoy_pct = Column(Float, nullable=True)
+    source       = Column(String(120), nullable=True)

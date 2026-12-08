@@ -1,5 +1,6 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from app.routers import commodities, markets, prices, forecast, budget, map as map_router
 
 
@@ -8,6 +9,10 @@ app = FastAPI(
     description="Real-time food price tracking, market comparison, and AI-powered forecasting for Nigerian markets.",
     version="2.0.0",
 )
+
+# Low-data mode: compress JSON responses (e.g. a price history drops from
+# ~15 KB to ~3 KB). Matters for users paying for mobile data.
+app.add_middleware(GZipMiddleware, minimum_size=500)
 
 app.add_middleware(
     CORSMiddleware,

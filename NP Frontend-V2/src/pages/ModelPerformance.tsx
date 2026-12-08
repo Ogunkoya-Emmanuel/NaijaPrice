@@ -5,42 +5,47 @@ import { api, type ModelPerformance } from "@/lib/api";
 import { Card, ErrorBox } from "@/components/ui";
 import Skeleton from "@/components/Skeleton";
 
-function BucketCard({
-  title,
-  subtitle,
-  bucket,
-}: {
-  title: string;
-  subtitle: string;
-  bucket: { n_test_points: number; model_mape_pct: number; baseline_mape_pct: number };
-}) {
-  const improvement = Math.round(
-    ((bucket.baseline_mape_pct - bucket.model_mape_pct) / bucket.baseline_mape_pct) * 100
+type Bucket = ModelPerformance["deep_history_9"];
+
+function Stat({ label, value, hint }: { label: string; value: string; hint?: string }) {
+  return (
+    <div className="bg-bg rounded-lg p-3">
+      <p className="text-text-secondary text-xs">{label}</p>
+      <p className="font-bold text-lg mt-1">{value}</p>
+      {hint && <p className="text-text-secondary text-[11px] mt-0.5">{hint}</p>}
+    </div>
   );
-  const modelWins = bucket.model_mape_pct < bucket.baseline_mape_pct;
+}
+
+const fmt = (v: number | undefined, digits = 1, suffix = "") =>
+  v == null ? "—" : `${v.toFixed(digits)}${suffix}`;
+
+function BucketCard({ title, subtitle, bucket }: { title: string; subtitle: string; bucket: Bucket }) {
+  // Lower MAE = smaller average miss. Direction accuracy = how often the
+  // up / down / stable call was right (what a shopper actually acts on).
+  const modelWins = bucket.model_mae < bucket.baseline_mae;
 
   return (
     <Card className="p-5">
       <p className="font-semibold">{title}</p>
       <p className="text-text-secondary text-xs mt-0.5">{subtitle}</p>
 
-      <div className="grid grid-cols-2 gap-3 mt-4">
-        <div className="bg-bg rounded-lg p-3">
-          <p className="text-text-secondary text-xs">Trained model MAPE</p>
-          <p className="font-bold text-lg mt-1">{bucket.model_mape_pct.toFixed(1)}%</p>
-        </div>
-        <div className="bg-bg rounded-lg p-3">
-          <p className="text-text-secondary text-xs">Naive baseline MAPE</p>
-          <p className="font-bold text-lg mt-1">{bucket.baseline_mape_pct.toFixed(1)}%</p>
-        </div>
+      <p className="text-text-secondary text-xs mt-4 mb-2 uppercase tracking-wide">Called the direction right</p>
+      <div className="grid grid-cols-2 gap-3">
+        <Stat label="Trained model" value={fmt(bucket.model_direction_accuracy_pct, 1, "%")} />
+        <Stat label="Simple baseline" value={fmt(bucket.baseline_direction_accuracy_pct, 1, "%")} />
+      </div>
+
+      <p className="text-text-secondary text-xs mt-4 mb-2 uppercase tracking-wide">Average miss (MAE)</p>
+      <div className="grid grid-cols-2 gap-3">
+        <Stat label="Trained model" value={fmt(bucket.model_mae, 2, " pts")} />
+        <Stat label="Simple baseline" value={fmt(bucket.baseline_mae, 2, " pts")} />
       </div>
 
       <p className={`text-sm font-medium mt-3 ${modelWins ? "text-success" : "text-danger"}`}>
-        {modelWins
-          ? `Model beats the baseline by ${improvement}%`
-          : `Baseline still wins by ${Math.abs(improvement)}% here`}
+        {modelWins ? "Trained model wins here" : "Simple baseline wins here"}
       </p>
-      <p className="text-text-secondary text-xs mt-1">{bucket.n_test_points.toLocaleString()} backtested data points</p>
+      <p className="text-text-secondary text-xs mt-1">{bucket.n_test_points.toLocaleString()} backtested months</p>
     </Card>
   );
 }
@@ -120,30 +125,35 @@ export default function ModelPerformance() {
             />
           </div>
 
-          <Card className="p-5">
-            <p className="font-semibold mb-1">Overall (all 42 commodities blended)</p>
-            <div className="grid grid-cols-3 gap-3 mt-3 text-sm">
-              <div className="bg-bg rounded-lg p-3">
-                <p className="text-text-secondary text-xs">Model MAPE</p>
-                <p className="font-bold mt-1">{perf.overall.model_mape_pct.toFixed(1)}%</p>
-              </div>
-              <div className="bg-bg rounded-lg p-3">
-                <p className="text-text-secondary text-xs">Baseline MAPE</p>
-                <p className="font-bold mt-1">{perf.overall.baseline_mape_pct.toFixed(1)}%</p>
-              </div>
-              <div className="bg-bg rounded-lg p-3">
-                <p className="text-text-secondary text-xs">Improvement</p>
-                <p className="font-bold mt-1 text-success">
-                  {perf.overall.improvement_vs_baseline_pct?.toFixed(1) ?? "—"}%
-                </p>
-              </div>
-            </div>
-          </Card>
+          {perf.per_commodity_direction_accuracy && (
+            <Card className="p-5">
+              <p className="font-semibold mb-1">Per commodity (trained model)</p>
+              <p className="text-text-secondary text-xs mb-3">
+                How often the model's up / down / stable call was right for each item. This is
+                also the confidence score shown on that item's forecast.
+              </p>
+              <ul className="divide-y divide-border/50 text-sm">
+                {Object.entries(perf.per_commodity_direction_accuracy)
+                  .sort((a, b) => b[1] - a[1])
+                  .map(([name, acc]) => (
+                    <li key={name} className="flex justify-between py-2">
+                      <span>{name}</span>
+                      <span className="font-semibold">{acc.toFixed(1)}%</span>
+                    </li>
+                  ))}
+              </ul>
+            </Card>
+          )}
 
-          <p className="text-text-secondary text-xs mt-6">
-            MAPE = mean absolute percentage error, lower is better. Backtested with rolling
-            time-based validation — the model was never trained on data from after the period it's
-            predicting.
+          <p className="text-text-secondary text-xs mt-6 leading-relaxed">
+            The forecast predicts next month's % price change. "Average miss" is how far off that
+            prediction was, in percentage points. "Direction" uses the same rule as the app: more
+            than +3% is up, below −3% is down, otherwise stable. We don't headline MAPE (percentage
+            error) because when the true change is close to 0%, dividing by it makes the error look
+            huge (model {fmt(perf.deep_history_9.model_mape_pct, 0, "%")} vs baseline{" "}
+            {fmt(perf.deep_history_9.baseline_mape_pct, 0, "%")} on the deep-history group) even when
+            the forecast was only a point or two away. Backtested with rolling time-based validation:
+            the model never saw data from after the month it was predicting.
           </p>
         </>
       ) : null}

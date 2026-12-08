@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api, type Commodity, type Market } from "@/lib/api";
 import { useCity } from "@/lib/city-context";
 import { Card, ErrorBox } from "@/components/ui";
-import { flagReasonLabel } from "@/lib/utils";
+import { flagReasonLabel, formatNaira } from "@/lib/utils";
 import { Info, CheckCircle2, AlertTriangle } from "lucide-react";
 
 export default function SubmitPrice() {
@@ -17,7 +17,12 @@ export default function SubmitPrice() {
 
   const [submitting, setSubmitting] = useState(false);
   const [success, setSuccess] = useState(false);
-  const [flagInfo, setFlagInfo] = useState<{ flagged: boolean; reason?: string | null } | null>(null);
+  const [flagInfo, setFlagInfo] = useState<{
+    flagged: boolean;
+    reason?: string | null;
+    reference?: number | null;
+    replaced?: boolean;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -54,7 +59,12 @@ export default function SubmitPrice() {
         quantity_unit: unit || undefined,
       });
       setSuccess(true);
-      setFlagInfo({ flagged: res.is_flagged, reason: res.flag_reason });
+      setFlagInfo({
+        flagged: res.is_flagged,
+        reason: res.flag_reason,
+        reference: res.reference_price,
+        replaced: res.replaced_previous,
+      });
       setCommodityId("");
       setMarketId("");
       setPrice("");
@@ -74,8 +84,10 @@ export default function SubmitPrice() {
       <div className="flex items-start gap-3 bg-amber/10 border border-amber/30 rounded-xl px-4 py-3 mb-6 text-sm text-text-secondary">
         <Info size={18} className="text-amber shrink-0 mt-0.5" />
         <p>
-          Prices are verified once at least 3 independent submissions are received. Outliers are
-          filtered automatically.
+          A market price shows as verified once at least 3 different people have reported it.
+          Your latest report for an item at a market is the one that counts, so you can correct a
+          mistake by submitting again. Prices far from what others report are set aside
+          automatically.
         </p>
       </div>
 
@@ -154,15 +166,19 @@ export default function SubmitPrice() {
           {success && flagInfo && !flagInfo.flagged && (
             <div className="flex items-center gap-2 bg-success/10 border border-success/30 text-success text-sm rounded-xl px-4 py-3">
               <CheckCircle2 size={16} />
-              Price submitted. Thank you — your data helps Nigerians shop smarter.
+              {flagInfo.replaced
+                ? "Updated: this replaces your earlier price for this item at this market. Thank you!"
+                : "Price submitted. Thank you — your data helps Nigerians shop smarter."}
             </div>
           )}
           {success && flagInfo && flagInfo.flagged && (
             <div className="flex items-start gap-2 bg-amber/10 border border-amber/30 text-amber text-sm rounded-xl px-4 py-3">
               <AlertTriangle size={16} className="shrink-0 mt-0.5" />
               <span>
-                Price submitted, but {flagReasonLabel(flagInfo.reason).toLowerCase()}. It won't count
-                toward the verified market price until reviewed. Thanks for contributing.
+                Saved for review: {flagReasonLabel(flagInfo.reason).toLowerCase()}
+                {flagInfo.reference ? ` (usually around ${formatNaira(flagInfo.reference)})` : ""}. It
+                won't count toward the market price for now. If you made a typo, just submit the
+                correct price.
               </span>
             </div>
           )}

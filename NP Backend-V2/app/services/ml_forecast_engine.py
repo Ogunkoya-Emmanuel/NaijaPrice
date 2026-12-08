@@ -2,8 +2,8 @@
 Hybrid forecasting engine.
 
 Backtesting (see app/ml/train_model.py and app/ml/model_performance.json)
-showed the trained model beats the seasonal-naive baseline by ~31% MAPE on
-the 9 commodities with deep (2007-2026) price history, but is WORSE than the
+showed the trained model beats the seasonal-naive baseline (lower MAE and
+better up/down/stable direction accuracy) on the 9 commodities with deep (2007-2026) price history, but is WORSE than the
 simple rule-based approach on the other 33 commodities that only have
 ~18 months of NBS history to learn from.
 
@@ -22,10 +22,17 @@ import os
 import json
 import joblib
 import numpy as np
-from datetime import date
 from sqlalchemy.orm import Session
 from app import models
 from app.services.forecast_engine import compute_forecast as compute_rule_based_forecast
+from app.services.forecast_common import (
+    get_next_month as _get_next_month,
+    get_direction as _get_direction,
+    get_buying_advice as _get_buying_advice,
+    is_import_commodity,
+    macro_change_pct,
+    target_month_label,
+)
 
 ML_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ml")
 MODEL_PATH = os.path.join(ML_DIR, "forecast_model.joblib")
@@ -56,26 +63,6 @@ def _load_performance():
         with open(PERFORMANCE_PATH) as f:
             _performance = json.load(f)
     return _performance
-
-
-def _get_next_month(month: int) -> int:
-    return (month % 12) + 1
-
-
-def _get_direction(pct: float) -> str:
-    if pct > 3:
-        return "up"
-    if pct < -3:
-        return "down"
-    return "stable"
-
-
-def _get_buying_advice(direction: str, is_harvest: bool, is_lean: bool) -> str:
-    if direction == "up" or is_lean:
-        return "buy_now"
-    if direction == "down" or is_harvest:
-        return "wait"
-    return "stable"
 
 
 def compute_ml_forecast(commodity_id: int, db: Session) -> dict | None:
@@ -124,22 +111,17 @@ def compute_ml_forecast(commodity_id: int, db: Session) -> dict | None:
     )
     is_harvest = bool(harvest_row and harvest_row.is_harvest_month)
     is_lean = bool(harvest_row and harvest_row.is_lean_month)
-    is_import = not bool(harvest_row and harvest_row.harvest_months and harvest_row.harvest_months != "N/A")
+    is_import = is_import_commodity(harvest_row)
 
-    pms_rows = db.query(models.PMSFuelPrice).order_by(models.PMSFuelPrice.date.desc()).limit(2).all()
-    fuel_mom = 0.0
-    fuel_trend = "stable"
-    if len(pms_rows) == 2 and pms_rows[1].national_avg_pms_ngn:
-        fuel_mom = ((pms_rows[0].national_avg_pms_ngn - pms_rows[1].national_avg_pms_ngn)
-                    / pms_rows[1].national_avg_pms_ngn) * 100
-        fuel_trend = "rising" if fuel_mom > 2 else "falling" if fuel_mom < -2 else "stable"
+    # Fuel/FX change for the same month as the latest food price - this is
+    # exactly how the training features were built (build_features.py uses
+    # the as_of month), so the model sees inputs shaped like its training data.
+    fuel_mom, _ = macro_change_pct(db, models.PMSFuelPrice, "national_avg_pms_ngn", current_row.date)
+    fuel_trend = "rising" if fuel_mom > 2 else "falling" if fuel_mom < -2 else "stable"
 
-    fx_rows = db.query(models.ExchangeRate).order_by(models.ExchangeRate.date.desc()).limit(2).all()
-    fx_mom = 0.0
-    fx_trend = "stable"
-    if len(fx_rows) == 2 and is_import and fx_rows[1].avg_closing_rate:
-        fx_mom = ((fx_rows[0].avg_closing_rate - fx_rows[1].avg_closing_rate)
-                  / fx_rows[1].avg_closing_rate) * 100
+    fx_mom, fx_trend = 0.0, "stable"
+    if is_import:
+        fx_mom, _ = macro_change_pct(db, models.ExchangeRate, "avg_closing_rate", current_row.date)
         fx_trend = "weakening" if fx_mom > 1.5 else "strengthening" if fx_mom < -1.5 else "stable"
 
     features = bundle["features"]
@@ -164,18 +146,21 @@ def compute_ml_forecast(commodity_id: int, db: Session) -> dict | None:
 
     perf = _load_performance() or {}
     deep_perf = perf.get("deep_history_9", {})
-    base_confidence = 70.0  # backed by the deep-history group's validated backtest performance
-    confidence = min(max(base_confidence, 40.0), 92.0)
+    # Confidence = how often the model got this commodity's up/down/stable
+    # call right in the rolling backtest (never trained on the future).
+    # Falls back to the 9-commodity average, then to 60 if metrics are missing.
+    hit_rate = (perf.get("per_commodity_direction_accuracy", {}) or {}).get(commodity.name)
+    if hit_rate is None:
+        hit_rate = deep_perf.get("model_direction_accuracy_pct")
+    confidence = min(max(float(hit_rate) if hit_rate is not None else 60.0, 30.0), 92.0)
 
     direction = _get_direction(forecast_pct)
     buying_advice = _get_buying_advice(direction, is_harvest, is_lean)
 
     return {
         "current_price": round(current_price, 2),
-        "target_month": date(
-            current_row.date.year if next_month > current_month else current_row.date.year + 1,
-            next_month, 1
-        ).strftime("%B %Y"),
+        "target_month": target_month_label(current_row.date),
+        "data_as_of": current_row.date.strftime("%B %Y"),
         "forecast_pct": round(forecast_pct, 2),
         "direction": direction,
         "confidence": round(confidence, 1),
@@ -197,7 +182,13 @@ def compute_ml_forecast(commodity_id: int, db: Session) -> dict | None:
             "fuel_adjustment": round(fuel_mom * 0.20, 2),
             "fx_adjustment": round(fx_mom * 0.50, 2) if is_import else 0.0,
         },
-        "yoy_breakdown": [],
+        # Same-month history (e.g. every past June) - the evidence a shopper can
+        # eyeball; mirrors what the rule-based engine returns.
+        "yoy_breakdown": [
+            {"year": r.date.year, "month_pct_change": r.mom_pct}
+            for r in nbs_rows
+            if r.date.month == next_month and r.mom_pct is not None
+        ],
     }
 
 

@@ -1,9 +1,10 @@
 import { useEffect, useState, Suspense, lazy } from "react";
 import { Link } from "@tanstack/react-router";
 import { api, type Market, type Commodity } from "@/lib/api";
-import { CITIES, ZONE_COLORS, formatNaira } from "@/lib/utils";
+import { CITIES, ZONE_COLORS, formatNaira, isMostlyDemo } from "@/lib/utils";
 import { Card, Badge, ErrorBox } from "@/components/ui";
 import Skeleton from "@/components/Skeleton";
+import NearMe from "@/components/NearMe";
 import { MapPin, List, Map as MapIcon, CheckCircle2 } from "lucide-react";
 import type { MapMarket } from "@/lib/api";
 
@@ -92,6 +93,8 @@ export default function Markets() {
           </button>
         </div>
       </div>
+
+      <NearMe />
 
       {error && (
         <div className="mb-6">
@@ -187,7 +190,11 @@ export default function Markets() {
                       <p className="text-text-secondary text-xs mt-0.5">{m.city}</p>
                       <div className="flex items-center justify-between mt-2">
                         <p className="font-bold">{formatNaira(m.median_price!)}</p>
-                        {m.is_verified && <CheckCircle2 size={14} className="text-success" />}
+                        {isMostlyDemo(m) ? (
+                          <span className="text-text-secondary text-[11px]">demo data</span>
+                        ) : (
+                          m.is_verified && <CheckCircle2 size={14} className="text-success" />
+                        )}
                       </div>
                     </Card>
                   ))}

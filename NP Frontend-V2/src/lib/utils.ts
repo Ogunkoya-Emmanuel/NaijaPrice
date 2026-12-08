@@ -1,4 +1,4 @@
-export const CITIES = ["Lagos", "Abuja", "Ibadan", "Kano", "Port Harcourt", "Enugu", "Benin City"];
+export const CITIES = ["Lagos", "Abuja", "Ibadan", "Kano", "Port Harcourt", "Enugu", "Benin City", "Kaduna"];
 
 export function formatNaira(amount?: number): string {
   if (amount === undefined || amount === null || isNaN(amount)) return "₦—";
@@ -21,6 +21,7 @@ export function formatFullDate(dateStr?: string): string {
 
 export function pct(n?: number): string {
   if (n === undefined || n === null || isNaN(n)) return "—";
+  if (Math.abs(n) < 0.05) return "0.0%"; // avoid "-0.0%"
   const sign = n > 0 ? "+" : "";
   return `${sign}${n.toFixed(1)}%`;
 }
@@ -100,7 +101,27 @@ export function sourceBadgeClass(source?: string): string {
 export const FLAG_REASON_LABELS: Record<string, string> = {
   price_outlier: "Unusual price — flagged for review",
   submission_burst: "Unusual submission activity — flagged for review",
+  outside_city_range: "This price is far from what others in this city are reporting",
+  outside_national_range: "This price is far from the official national average",
 };
+
+/** "Per kg" -> "per kg" (avoids "per Per kg") */
+export function unitLabel(unit?: string | null): string {
+  if (!unit) return "";
+  return unit.replace(/^per\s+/i, "per ");
+}
+
+/** Simulated demo data: show a label when most of a price comes from it. */
+export function isMostlyDemo(row: { demo_share?: number }): boolean {
+  return (row.demo_share ?? 0) >= 0.5;
+}
+
+/** "3 people" / "1 person" — falls back to report count for older API responses. */
+export function peopleLabel(row: { contributor_count?: number; submission_count: number }): string {
+  const n = row.contributor_count ?? row.submission_count;
+  const unit = row.contributor_count != null ? (n === 1 ? "person" : "people") : n === 1 ? "submission" : "submissions";
+  return `${n} ${unit}`;
+}
 
 export function flagReasonLabel(reason?: string | null): string {
   if (!reason) return "Flagged for review";

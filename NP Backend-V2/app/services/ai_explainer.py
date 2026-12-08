@@ -1,7 +1,45 @@
-from google import genai
+"""
+Plain-language forecast explanations.
+
+Written by Claude (Anthropic API) when ANTHROPIC_API_KEY is set; otherwise, or
+if the call fails or times out, by the template functions at the bottom of
+this file - so a forecast page never breaks because of the AI service.
+
+Cost/speed: explanations are cached once per item per day (forecast_cache.py),
+so at most ~42 short calls a day. The default model is Claude Haiku, the
+fastest and cheapest Claude model, which is plenty for two friendly sentences.
+"""
+import logging
+import anthropic
 from app.config import get_settings
 
 settings = get_settings()
+log = logging.getLogger(__name__)
+
+_client: anthropic.Anthropic | None = None
+
+
+def _get_client() -> anthropic.Anthropic:
+    """One shared client (reuses the HTTP connection). Short timeout and a
+    single retry: a shopper shouldn't wait long - the template is fine."""
+    global _client
+    if _client is None:
+        _client = anthropic.Anthropic(
+            api_key=settings.anthropic_api_key,
+            timeout=10.0,
+            max_retries=1,
+        )
+    return _client
+
+
+SYSTEM_PROMPT = """You explain food price forecasts to ordinary Nigerian market shoppers.
+
+Write exactly 2 short, friendly sentences in simple everyday English.
+- Mention the commodity by name and use naira amounts written like N1,350.
+- Ground the explanation in the main driver you are given.
+- Say clearly what the shopper should do (buy now, wait, or no rush).
+- No technical terms like "MoM", "seasonal signal", "FX", "confidence interval".
+- Don't start with "I", don't use headings, lists or emojis, and don't add facts that weren't given."""
 
 # Varied templates to avoid every explanation sounding identical
 _UP_TEMPLATES = [
@@ -105,7 +143,7 @@ def get_forecast_explanation(
     fx_trend: str,
     dominant_driver: str,
 ) -> str:
-    if not settings.gemini_api_key:
+    if not settings.anthropic_api_key:
         return _rule_based_explanation(
             commodity, current_price, forecast_pct, direction, is_harvest, is_lean, dominant_driver
         )
@@ -130,33 +168,39 @@ def get_forecast_explanation(
         "exchange_rate": "movements in the exchange rate (this item relies on imports)",
     }
     driver_text = driver_labels.get(dominant_driver, "overall market conditions")
+    action = (
+        "Buy now before prices rise" if buying_advice == "buy_now"
+        else "Wait, prices are expected to fall" if buying_advice == "wait"
+        else "Prices are stable, no rush"
+    )
 
-    prompt = f"""You are helping an average Nigerian market shopper understand a food price forecast.
-
-Commodity: {commodity}
-Current average price: ₦{current_price:,.0f}
+    facts = f"""Commodity: {commodity}
+Current average price: N{current_price:,.0f}
 Forecast: prices are expected to {direction_text} next month
 Main driver behind this forecast: {driver_text}
-Confidence in forecast: {confidence:.0f}%
-Recommended action: {"Buy now before prices rise" if buying_advice == "buy_now" else "Wait, prices are expected to fall" if buying_advice == "wait" else "Prices are stable, no rush"}
+How sure the forecast is: {confidence:.0f}%
+Recommended action: {action}
 {season_context}
 Fuel price trend: {fuel_trend}
-Exchange rate trend: {fx_trend}
-
-Write exactly 2 short, friendly sentences explaining this forecast. Use simple everyday language.
-Mention the commodity name, ground the explanation in the main driver above, and be specific about what the shopper should do.
-Do not use technical terms like "MoM", "seasonal signal", or "FX".
-Do not start with "I" or use robotic phrases."""
+Exchange rate trend: {fx_trend}"""
 
     try:
-        client = genai.Client(api_key=settings.gemini_api_key)
-        response = client.models.generate_content(
-            model="gemini-3.6-flash",
-            contents=prompt,
+        response = _get_client().messages.create(
+            model=settings.claude_model,
+            max_tokens=200,
+            system=SYSTEM_PROMPT,
+            messages=[{"role": "user", "content": facts}],
         )
-        return response.text.strip()
-    except Exception:
-        return _rule_based_explanation(
+        text = "".join(block.text for block in response.content if block.type == "text").strip()
+        if text:
+            return text
+        log.warning("Claude returned no text for %s; using template", commodity)
+    except anthropic.AuthenticationError:
+        log.error("ANTHROPIC_API_KEY was rejected - check the key; using template explanations")
+    except anthropic.APIError as e:  # timeouts, rate limits, outages...
+        log.warning("Claude API call failed for %s (%s); using template", commodity, type(e).__name__)
+
+    return _rule_based_explanation(
         commodity, current_price, forecast_pct, direction, is_harvest, is_lean, dominant_driver
     )
 

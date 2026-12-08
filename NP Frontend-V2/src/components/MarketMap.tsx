@@ -2,7 +2,7 @@ import "leaflet/dist/leaflet.css";
 import { MapContainer, TileLayer, Marker, Popup } from "react-leaflet";
 import L from "leaflet";
 import type { MapMarket } from "@/lib/api";
-import { formatNaira } from "@/lib/utils";
+import { formatNaira, peopleLabel, isMostlyDemo } from "@/lib/utils";
 import { CheckCircle2 } from "lucide-react";
 
 // Custom amber pin, built as an inline SVG string divIcon so we never depend
@@ -55,8 +55,9 @@ export default function MarketMap({ markets }: { markets: MapMarket[] }) {
                     <p className="text-bg font-bold">{formatNaira(m.median_price)}</p>
                     <p className="text-bg/70 text-xs flex items-center gap-1">
                       {m.is_verified && <CheckCircle2 size={12} />}
-                      {m.submission_count} submission{m.submission_count === 1 ? "" : "s"}
+                      {peopleLabel(m)}
                     </p>
+                    {isMostlyDemo(m) && <p className="text-bg/70 text-[11px] mt-0.5">Simulated demo data</p>}
                   </>
                 ) : (
                   <p className="text-bg/70 text-xs">No price data yet for this selection</p>

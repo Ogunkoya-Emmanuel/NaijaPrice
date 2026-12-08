@@ -5,6 +5,8 @@
     "model_mape_pct": 184.4,
     "baseline_mae": 4.772,
     "baseline_mape_pct": 194.59,
+    "model_direction_accuracy_pct": 55.6,
+    "baseline_direction_accuracy_pct": 52.9,
     "improvement_vs_baseline_pct": 5.2
   },
   "deep_history_9": {
@@ -12,13 +14,29 @@
     "model_mae": 4.184,
     "model_mape_pct": 139.72,
     "baseline_mae": 5.294,
-    "baseline_mape_pct": 203.9
+    "baseline_mape_pct": 203.9,
+    "model_direction_accuracy_pct": 56.4,
+    "baseline_direction_accuracy_pct": 48.9
   },
   "shallow_history_33": {
     "n_test_points": 528,
     "model_mae": 5.405,
     "model_mape_pct": 342.79,
     "baseline_mae": 2.924,
-    "baseline_mape_pct": 161.58
-  }
+    "baseline_mape_pct": 161.58,
+    "model_direction_accuracy_pct": 52.8,
+    "baseline_direction_accuracy_pct": 67.0
+  },
+  "per_commodity_direction_accuracy": {
+    "Agric Hen Eggs (Crate of 30 Pieces)": 65.9,
+    "Beans Brown": 39.9,
+    "Beef Boneless": 64.9,
+    "Garri White": 48.1,
+    "Goat Meat Bone-In": 65.9,
+    "Maize White Grain": 52.4,
+    "Onions Fresh": 54.8,
+    "Rice Long-Grain Imported": 63.9,
+    "Yam Tuber": 51.4
+  },
+  "notes": "Targets are month-over-month % changes, which are often close to 0, so MAPE explodes (dividing by ~0) and is not a fair headline number. Prefer MAE (average miss in percentage points) and direction accuracy (how often the up/down/stable call was right)."
 }

@@ -13,11 +13,55 @@ interface Row {
 
 let nextKey = 1;
 
+// The shopping list is saved in this browser so it's still there next visit.
+const STORAGE_KEY = "naijaprice_budget_plan";
+
+interface SavedPlan {
+  budget: string;
+  city: string;
+  rows: { commodity_id: number | ""; quantity: string }[];
+}
+
+function loadPlan(): SavedPlan | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    const plan = JSON.parse(raw) as SavedPlan;
+    return Array.isArray(plan.rows) && plan.rows.length ? plan : null;
+  } catch {
+    return null;
+  }
+}
+
 export default function BudgetPlanner() {
   const [commodities, setCommodities] = useState<Commodity[]>([]);
-  const [budget, setBudget] = useState("");
-  const [city, setCity] = useState(CITIES[0]);
-  const [rows, setRows] = useState<Row[]>([{ key: nextKey++, commodity_id: "", quantity: "1" }]);
+  const [saved] = useState(loadPlan);
+  const [budget, setBudget] = useState(saved?.budget ?? "");
+  const [city, setCity] = useState(saved && CITIES.includes(saved.city) ? saved.city : CITIES[0]);
+  const [rows, setRows] = useState<Row[]>(
+    saved
+      ? saved.rows.map((r) => ({ key: nextKey++, commodity_id: r.commodity_id, quantity: r.quantity }))
+      : [{ key: nextKey++, commodity_id: "", quantity: "1" }]
+  );
+
+  useEffect(() => {
+    try {
+      const plan: SavedPlan = {
+        budget,
+        city,
+        rows: rows.map(({ commodity_id, quantity }) => ({ commodity_id, quantity })),
+      };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(plan));
+    } catch {
+      /* storage blocked - list just won't be remembered */
+    }
+  }, [budget, city, rows]);
+
+  function clearList() {
+    setBudget("");
+    setRows([{ key: nextKey++, commodity_id: "", quantity: "1" }]);
+    setResult(null);
+  }
 
   const [result, setResult] = useState<BudgetResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -154,6 +198,14 @@ export default function BudgetPlanner() {
             >
               <Plus size={16} /> Add item
             </button>
+            <button
+              type="button"
+              onClick={clearList}
+              className="mt-3 ml-4 inline-flex items-center gap-1.5 text-sm text-text-secondary hover:text-danger"
+            >
+              <Trash2 size={14} /> Clear list
+            </button>
+            <p className="text-text-secondary text-xs mt-2">Your list is saved on this device.</p>
           </div>
 
           {error && <ErrorBox message={error} />}

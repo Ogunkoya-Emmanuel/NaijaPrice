@@ -51,6 +51,8 @@ class PriceSubmissionOut(BaseModel):
     submitted_at: datetime
     is_flagged: bool
     flag_reason: Optional[str]
+    reference_price: Optional[float] = None   # the "normal" price this was compared with
+    replaced_previous: bool = False            # True if it replaced this person's earlier report
 
     model_config = {"from_attributes": True}
 
@@ -62,9 +64,13 @@ class MarketPriceOut(BaseModel):
     city: str
     state: str
     median_price: float
-    submission_count: int
+    submission_count: int                 # raw reports in the window
+    contributor_count: int = 0            # different people counted after outlier removal
+    outliers_removed: int = 0
+    trust_total: float = 0.0              # sum of the counted people's trust weights
+    demo_share: float = 0.0               # 0-1: share of counted reports that are simulated demo data
     last_updated: datetime
-    is_verified: bool  # True if submission_count >= 3
+    is_verified: bool  # True if contributor_count >= 3
 
 
 # ── Cheapest Market Comparison ────────────────────────────────────────────────
@@ -95,6 +101,7 @@ class TrendPoint(BaseModel):
     date: str
     avg_price_ngn: float
     mom_pct: Optional[float]
+    source: str = "NBS"   # "NBS" = official survey; "WB_RTFP" = World Bank estimate (pre-2025 history)
 
 
 class TrendOut(BaseModel):
@@ -114,9 +121,12 @@ class ForecastComponentsOut(BaseModel):
 
 
 class ForecastOut(BaseModel):
+    model_config = {"protected_namespaces": ()}  # allow the field name "model_used"
+
     commodity: str
     current_price: float
     target_month: str
+    data_as_of: Optional[str] = None   # month of the latest official food price the forecast is built on, e.g. "May 2026"
     forecast_pct: float
     direction: str           # "up" | "down" | "stable"
     confidence: float        # 0-100
@@ -205,9 +215,26 @@ class MapMarketOut(BaseModel):
     longitude: Optional[float]
     median_price: Optional[float] = None
     submission_count: int = 0
+    contributor_count: int = 0
+    demo_share: float = 0.0
     is_verified: bool = False
 
 
 class MapOut(BaseModel):
     commodity: Optional[str]
     markets: List[MapMarketOut]
+
+
+
+# ── Nowcast (estimate of today's price) ───────────────────────────────────────
+class NowcastOut(BaseModel):
+    commodity: str
+    price: float                       # estimated current price
+    as_of: str                         # e.g. "October 2026" or "08 December 2026"
+    as_of_date: str                    # same, as an ISO date (for charts)
+    method: str                        # "crowd" | "food_inflation"
+    people: int = 0                    # real people behind a crowd estimate
+    official_price: float              # last official NBS price
+    official_month: str
+    change_since_official_pct: float
+    explanation: str
