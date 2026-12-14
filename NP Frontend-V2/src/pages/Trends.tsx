@@ -12,14 +12,25 @@ import {
   Cell,
 } from "recharts";
 import { AlertTriangle } from "lucide-react";
-import { api, type Commodity, type Trend, type AnomalyResponse } from "@/lib/api";
+import { api, savedCopy, savedTrend, type Commodity, type Trend, type AnomalyResponse } from "@/lib/api";
+
+const LAST_PICK_KEY = "naijaprice_trends_selected";
+
+function lastPick(): number | "" {
+  try {
+    return Number(localStorage.getItem(LAST_PICK_KEY)) || "";
+  } catch {
+    return "";
+  }
+}
 import { formatNaira, formatMonthYear, pct } from "@/lib/utils";
 import { Card, ErrorBox, Badge } from "@/components/ui";
 import Skeleton from "@/components/Skeleton";
 
 export default function Trends() {
-  const [commodities, setCommodities] = useState<Commodity[]>([]);
-  const [selected, setSelected] = useState<number | "">("");
+  // Start from the saved list and last selection so the chart loads immediately
+  const [commodities, setCommodities] = useState<Commodity[]>(() => savedCopy<Commodity[]>("commodities") ?? []);
+  const [selected, setSelected] = useState<number | "">(() => lastPick() || commodities[0]?.id || "");
   const [trend, setTrend] = useState<Trend | null>(null);
   const [anomalies, setAnomalies] = useState<AnomalyResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -30,15 +41,23 @@ export default function Trends() {
       .commodities()
       .then((c) => {
         setCommodities(c);
-        if (c.length) setSelected(c[0].id);
+        setSelected((cur) => (cur && c.some((x) => x.id === cur) ? cur : c[0]?.id ?? ""));
       })
       .catch((e) => setError(e.message || "Failed to load commodities"));
   }, []);
 
   useEffect(() => {
     if (!selected) return;
+    try {
+      localStorage.setItem(LAST_PICK_KEY, String(selected));
+    } catch {
+      /* ignore */
+    }
     let cancelled = false;
-    setLoading(true);
+    // Saved copy first, then refresh
+    const saved = savedTrend(selected);
+    if (saved) setTrend(saved);
+    setLoading(!saved);
     setError(null);
     setAnomalies(null);
     Promise.allSettled([api.trends(selected), api.anomalies(selected)]).then(([t, a]) => {
@@ -46,7 +65,7 @@ export default function Trends() {
       if (t.status === "fulfilled") setTrend(t.value);
       else setError(t.reason?.message || "Failed to load trend data");
       if (a.status === "fulfilled") setAnomalies(a.value);
-      // anomalies failing silently is fine — not enough history is a normal case, not an error to surface
+      // not enough history is a normal case
       setLoading(false);
     });
     return () => {

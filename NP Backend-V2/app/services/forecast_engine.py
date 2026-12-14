@@ -1,40 +1,21 @@
-import numpy as np
-from datetime import date
 from sqlalchemy.orm import Session
-from app import models
-
-
-def _get_next_month(month: int) -> int:
-    return (month % 12) + 1
-
-
-def _get_direction(pct: float) -> str:
-    if pct > 3:
-        return "up"
-    if pct < -3:
-        return "down"
-    return "stable"
-
-
-def _get_buying_advice(direction: str, is_harvest: bool, is_lean: bool) -> str:
-    if direction == "up" or is_lean:
-        return "buy_now"
-    if direction == "down" or is_harvest:
-        return "wait"
-    return "stable"
+from app.services.forecast_common import (
+    get_next_month as _get_next_month,
+    get_direction as _get_direction,
+    get_buying_advice as _get_buying_advice,
+    is_import_commodity,
+    target_month_label,
+    DbForecastData,
+)
 
 
 def compute_forecast(
     commodity_id: int,
     db: Session,
+    data: DbForecastData | None = None,
 ) -> dict | None:
-
-    nbs_rows = (
-        db.query(models.NBSHistoricalPrice)
-        .filter(models.NBSHistoricalPrice.commodity_id == commodity_id)
-        .order_by(models.NBSHistoricalPrice.date)
-        .all()
-    )
+    data = data or DbForecastData(db)
+    nbs_rows = data.nbs_rows(commodity_id)
 
     if not nbs_rows or len(nbs_rows) < 2:
         return None
@@ -61,18 +42,11 @@ def compute_forecast(
         consistency = 0.4
 
     # ── 2. Harvest adjustment ─────────────────────────────────────────────────
-    harvest_row = (
-        db.query(models.HarvestCalendar)
-        .filter(
-            models.HarvestCalendar.commodity_id == commodity_id,
-            models.HarvestCalendar.month == next_month,
-        )
-        .first()
-    )
+    harvest_row = data.harvest_row(commodity_id, next_month)
 
     is_harvest = bool(harvest_row and harvest_row.is_harvest_month)
     is_lean    = bool(harvest_row and harvest_row.is_lean_month)
-    is_import  = not bool(harvest_row and harvest_row.harvest_months and harvest_row.harvest_months != "N/A")
+    is_import  = is_import_commodity(harvest_row)
 
     harvest_adj = 0.0
     if is_harvest:
@@ -81,41 +55,18 @@ def compute_forecast(
         harvest_adj = 3.0
 
     # ── 3. Fuel price adjustment ──────────────────────────────────────────────
-    pms_rows = (
-        db.query(models.PMSFuelPrice)
-        .order_by(models.PMSFuelPrice.date.desc())
-        .limit(2)
-        .all()
-    )
+    # Fuel change for the same month as the latest food price
+    pms_change, _ = data.macro_change("fuel", current_row.date)
+    fuel_adj   = round(pms_change * 0.20, 2)
+    fuel_trend = "rising" if pms_change > 2 else "falling" if pms_change < -2 else "stable"
 
-    fuel_adj   = 0.0
-    fuel_trend = "stable"
-    if len(pms_rows) == 2:
-        p_new = pms_rows[0].national_avg_pms_ngn
-        p_old = pms_rows[1].national_avg_pms_ngn
-        if p_old and p_old > 0:
-            pms_change = ((p_new - p_old) / p_old) * 100
-            fuel_adj   = round(pms_change * 0.20, 2)
-            fuel_trend = "rising" if pms_change > 2 else "falling" if pms_change < -2 else "stable"
-
-    # ── 4. FX adjustment ─────────────────────────────────────────────────────
-    fx_rows = (
-        db.query(models.ExchangeRate)
-        .order_by(models.ExchangeRate.date.desc())
-        .limit(2)
-        .all()
-    )
-
+    # ── 4. FX adjustment (imported items only) ───────────────────────────────
     fx_adj   = 0.0
     fx_trend = "stable"
-    if len(fx_rows) == 2 and is_import:
-        r_new = fx_rows[0].avg_closing_rate
-        r_old = fx_rows[1].avg_closing_rate
-        if r_old and r_old > 0:
-            fx_change    = ((r_new - r_old) / r_old) * 100
-            pass_through = 0.50 if is_import else 0.10
-            fx_adj       = round(fx_change * pass_through, 2)
-            fx_trend     = "weakening" if fx_change > 1.5 else "strengthening" if fx_change < -1.5 else "stable"
+    if is_import:
+        fx_change, _ = data.macro_change("fx", current_row.date)
+        fx_adj   = round(fx_change * 0.50, 2)
+        fx_trend = "weakening" if fx_change > 1.5 else "strengthening" if fx_change < -1.5 else "stable"
 
     # ── 5. Combine ────────────────────────────────────────────────────────────
     total_forecast = seasonal_signal + harvest_adj + fuel_adj + fx_adj
@@ -156,10 +107,8 @@ def compute_forecast(
 
     return {
         "current_price":    round(current_price, 2),
-        "target_month":     date(
-            current_row.date.year if next_month > current_month else current_row.date.year + 1,
-            next_month, 1
-        ).strftime("%B %Y"),
+        "target_month":     target_month_label(current_row.date),
+        "data_as_of":       current_row.date.strftime("%B %Y"),
         "forecast_pct":     round(total_forecast, 2),
         "direction":        direction,
         "confidence":       round(confidence, 1),

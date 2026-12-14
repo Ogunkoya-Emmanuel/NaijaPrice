@@ -1,7 +1,39 @@
-from google import genai
+"""Plain-language forecast explanations.
+
+Generated with the Anthropic API when ANTHROPIC_API_KEY is set. Without a key,
+or if the call fails or times out, the template functions below are used.
+Explanations are cached once per item per day (forecast_cache.py).
+"""
+import logging
+import anthropic
 from app.config import get_settings
 
 settings = get_settings()
+log = logging.getLogger(__name__)
+
+_client: anthropic.Anthropic | None = None
+
+
+def _get_client() -> anthropic.Anthropic:
+    """Shared client with a short timeout and a single retry."""
+    global _client
+    if _client is None:
+        _client = anthropic.Anthropic(
+            api_key=settings.anthropic_api_key,
+            timeout=10.0,
+            max_retries=1,
+        )
+    return _client
+
+
+SYSTEM_PROMPT = """You explain food price forecasts to ordinary Nigerian market shoppers.
+
+Write exactly 2 short, friendly sentences in simple everyday English.
+- Mention the commodity by name and use naira amounts written like N1,350.
+- Ground the explanation in the main driver you are given.
+- Say clearly what the shopper should do (buy now, wait, or no rush).
+- No technical terms like "MoM", "seasonal signal", "FX", "confidence interval".
+- Don't start with "I", don't use headings, lists or emojis, and don't add facts that weren't given."""
 
 # Varied templates to avoid every explanation sounding identical
 _UP_TEMPLATES = [
@@ -49,8 +81,7 @@ _STABLE_TEMPLATES = [
     ),
 ]
 
-# Reason phrases per dominant driver, used both by the rule-based fallback
-# and given to the LLM as the thing it should actually anchor its explanation on
+# Reason phrases per dominant driver, used by the templates and the prompt
 _UP_REASONS = {
     "lean_season": "lean season is approaching and supply is tightening",
     "fuel_cost": "rising fuel prices are pushing up transport costs",
@@ -67,12 +98,8 @@ _DOWN_REASONS = {
 
 
 def determine_dominant_driver(components: dict, is_harvest: bool, is_lean: bool) -> str:
-    """
-    Picks whichever signal contributed the most to the forecast, by
-    absolute magnitude. Harvest/lean season is reported under its own
-    driver name (rather than the generic "harvest_adjustment") since
-    that's the more useful label for a shopper-facing explanation.
-    """
+    """Returns the signal with the largest absolute contribution. Harvest and
+    lean season are reported under their own driver names."""
     seasonal = abs(components.get("seasonal_signal", 0.0))
     harvest  = abs(components.get("harvest_adjustment", 0.0))
     fuel     = abs(components.get("fuel_adjustment", 0.0))
@@ -83,7 +110,7 @@ def determine_dominant_driver(components: dict, is_harvest: bool, is_lean: bool)
         "fuel_cost": fuel,
         "exchange_rate": fx,
     }
-    # harvest/lean adjustment only "wins" as a driver if it's actually active this month
+    # harvest/lean only counts when active this month
     if is_harvest:
         magnitudes["harvest_season"] = harvest
     elif is_lean:
@@ -105,7 +132,7 @@ def get_forecast_explanation(
     fx_trend: str,
     dominant_driver: str,
 ) -> str:
-    if not settings.gemini_api_key:
+    if not settings.anthropic_api_key:
         return _rule_based_explanation(
             commodity, current_price, forecast_pct, direction, is_harvest, is_lean, dominant_driver
         )
@@ -130,33 +157,39 @@ def get_forecast_explanation(
         "exchange_rate": "movements in the exchange rate (this item relies on imports)",
     }
     driver_text = driver_labels.get(dominant_driver, "overall market conditions")
+    action = (
+        "Buy now before prices rise" if buying_advice == "buy_now"
+        else "Wait, prices are expected to fall" if buying_advice == "wait"
+        else "Prices are stable, no rush"
+    )
 
-    prompt = f"""You are helping an average Nigerian market shopper understand a food price forecast.
-
-Commodity: {commodity}
-Current average price: ₦{current_price:,.0f}
+    facts = f"""Commodity: {commodity}
+Current average price: N{current_price:,.0f}
 Forecast: prices are expected to {direction_text} next month
 Main driver behind this forecast: {driver_text}
-Confidence in forecast: {confidence:.0f}%
-Recommended action: {"Buy now before prices rise" if buying_advice == "buy_now" else "Wait, prices are expected to fall" if buying_advice == "wait" else "Prices are stable, no rush"}
+How sure the forecast is: {confidence:.0f}%
+Recommended action: {action}
 {season_context}
 Fuel price trend: {fuel_trend}
-Exchange rate trend: {fx_trend}
-
-Write exactly 2 short, friendly sentences explaining this forecast. Use simple everyday language.
-Mention the commodity name, ground the explanation in the main driver above, and be specific about what the shopper should do.
-Do not use technical terms like "MoM", "seasonal signal", or "FX".
-Do not start with "I" or use robotic phrases."""
+Exchange rate trend: {fx_trend}"""
 
     try:
-        client = genai.Client(api_key=settings.gemini_api_key)
-        response = client.models.generate_content(
-            model="gemini-3.6-flash",
-            contents=prompt,
+        response = _get_client().messages.create(
+            model=settings.claude_model,
+            max_tokens=200,
+            system=SYSTEM_PROMPT,
+            messages=[{"role": "user", "content": facts}],
         )
-        return response.text.strip()
-    except Exception:
-        return _rule_based_explanation(
+        text = "".join(block.text for block in response.content if block.type == "text").strip()
+        if text:
+            return text
+        log.warning("Claude returned no text for %s; using template", commodity)
+    except anthropic.AuthenticationError:
+        log.error("ANTHROPIC_API_KEY was rejected - check the key; using template explanations")
+    except anthropic.APIError as e:  # timeouts, rate limits, outages...
+        log.warning("Claude API call failed for %s (%s); using template", commodity, type(e).__name__)
+
+    return _rule_based_explanation(
         commodity, current_price, forecast_pct, direction, is_harvest, is_lean, dominant_driver
     )
 
@@ -171,8 +204,7 @@ def _rule_based_explanation(
     dominant_driver: str,
 ) -> str:
     import hashlib
-    # Use commodity name to consistently pick the same template per commodity
-    # so it doesn't rotate on every request, but different commodities get different phrasing
+    # Same template per commodity, varied across commodities
     idx = int(hashlib.md5(commodity.encode()).hexdigest(), 16) % 3
 
     if direction == "up":

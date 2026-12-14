@@ -1,17 +1,10 @@
-"""
-Anomaly detection on NBS commodity price history.
+"""Anomaly detection on NBS commodity price history.
 
-Same statistical pattern already proven out in trust_score.py for crowd
-submissions (mean/std, flag beyond a z-score threshold), pointed instead
-at each commodity's NBS month-over-month % change series. This flags
-months where a commodity's price moved unusually hard in either
-direction relative to its own history - useful both as a standalone
-"what happened here" view and as a flag surfaced inside the forecast
-(a forecast built on top of a just-flagged anomalous month deserves a
-grain of salt, and the explainer can say so).
+Flags months where a commodity's month-over-month % change is unusually
+large (z-score against its own history). Used for the anomalies endpoint and
+as a flag on forecasts built on top of an anomalous month.
 """
 import numpy as np
-from typing import List
 from sqlalchemy.orm import Session
 from app import models
 
@@ -66,7 +59,6 @@ def detect_price_anomalies(
 
 
 def is_latest_month_anomalous(commodity_id: int, db: Session) -> bool:
-    """Cheap boolean check used inside the forecast response, without
-    building the full anomaly list."""
+    """Whether the latest month is flagged, without building the full list."""
     result = detect_price_anomalies(commodity_id, db)
     return bool(result and result["latest_month_is_anomaly"])

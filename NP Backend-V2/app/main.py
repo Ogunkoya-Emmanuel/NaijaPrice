@@ -1,5 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
+from app.services.response_cache import ResponseCacheMiddleware
 from app.routers import commodities, markets, prices, forecast, budget, map as map_router
 
 
@@ -9,10 +11,15 @@ app = FastAPI(
     version="2.0.0",
 )
 
+# Added before gzip so the cache stores uncompressed responses.
+app.add_middleware(ResponseCacheMiddleware)
+
+app.add_middleware(GZipMiddleware, minimum_size=500)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )

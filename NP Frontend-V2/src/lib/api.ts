@@ -1,9 +1,11 @@
+import { getDeviceId } from "./device";
+
 export const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
-    headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
     ...init,
+    headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
   });
   if (!res.ok) {
     let msg = `Request failed (${res.status})`;
@@ -50,18 +52,42 @@ export interface Forecast {
   advice?: "buy_now" | "wait" | "stable";
   explanation?: string;
   target_month?: string;
+  /** Month of the latest official NBS food price the forecast is built on, e.g. "May 2026" */
+  data_as_of?: string;
   components?: ForecastComponents;
-  yoy_breakdown?: Array<{ year: number; mom_pct: number }>;
+  yoy_breakdown?: Array<{ year: number; month_pct_change: number | null }>;
   last_updated?: string;
   dominant_driver?: string;
   recent_anomaly?: boolean;
   model_used?: string;
+  /** Dashboard batch only */
+  category?: string;
+  unit?: string;
+  nowcast_price?: number | null;
+  nowcast_as_of?: string | null;
+  nowcast_method?: "crowd" | "food_inflation" | null;
+}
+
+/** Estimate of today's price (official price adjusted by food inflation, or crowd median) */
+export interface Nowcast {
+  commodity: string;
+  price: number;
+  as_of: string;
+  as_of_date: string;
+  method: "crowd" | "food_inflation";
+  people: number;
+  official_price: number;
+  official_month: string;
+  change_since_official_pct: number;
+  explanation: string;
 }
 
 export interface TrendPoint {
   date: string;
   price_ngn: number;
   mom_pct?: number;
+  /** "NBS" = official survey, "WB_RTFP" = World Bank estimate (pre-2025) */
+  source?: string;
 }
 
 export interface Trend {
@@ -77,6 +103,12 @@ export interface CompareRow {
   city: string;
   median_price: number;
   submission_count: number;
+  /** Different people counted after removing outliers (one vote per person) */
+  contributor_count?: number;
+  outliers_removed?: number;
+  trust_total?: number;
+  /** 0-1: share of the counted reports that are simulated demo data */
+  demo_share?: number;
   is_verified: boolean;
 }
 
@@ -108,6 +140,8 @@ export interface MapMarket {
   longitude?: number;
   median_price?: number | null;
   submission_count: number;
+  contributor_count?: number;
+  demo_share?: number;
   is_verified: boolean;
 }
 
@@ -153,6 +187,8 @@ export interface ModelPerformanceBucket {
   model_mape_pct: number;
   baseline_mae: number;
   baseline_mape_pct: number;
+  model_direction_accuracy_pct?: number;
+  baseline_direction_accuracy_pct?: number;
   improvement_vs_baseline_pct?: number;
 }
 
@@ -161,6 +197,7 @@ export interface ModelPerformance {
   deep_history_9: ModelPerformanceBucket;
   shallow_history_33: ModelPerformanceBucket;
   summary: string;
+  per_commodity_direction_accuracy?: Record<string, number>;
   ml_eligible_commodity_count: number;
   rule_based_commodity_count: number;
 }
@@ -174,34 +211,107 @@ export interface PriceSubmissionResult {
   submitted_at: string;
   is_flagged: boolean;
   flag_reason?: string | null;
+  /** The "normal" price the submission was compared with */
+  reference_price?: number | null;
+  /** True if this replaced the same person's earlier report for this item and market */
+  replaced_previous?: boolean;
 }
 
+// ── Request cache ───────────────────────────────────────────────────────────
+// In-memory for the session, optionally persisted to localStorage.
+// Concurrent requests for the same key share one fetch.
+type Entry = { at: number; promise: Promise<any> };
+const memory = new Map<string, Entry>();
+const STORE_PREFIX = "naijaprice_cache_";
+
+function remembered<T>(key: string, maxAgeMs: number, load: () => Promise<T>, keepOnDevice = false): Promise<T> {
+  const hit = memory.get(key);
+  if (hit && Date.now() - hit.at < maxAgeMs) return hit.promise;
+  const promise = load().then((value) => {
+    if (keepOnDevice) {
+      try {
+        localStorage.setItem(STORE_PREFIX + key, JSON.stringify(value));
+      } catch {
+        /* storage full/blocked */
+      }
+    }
+    return value;
+  });
+  promise.catch(() => memory.delete(key)); // never remember failures
+  memory.set(key, { at: Date.now(), promise });
+  return promise;
+}
+
+/** The copy saved on this device from an earlier visit (may be out of date), or null. */
+export function savedCopy<T>(key: string): T | null {
+  try {
+    const raw = localStorage.getItem(STORE_PREFIX + key);
+    return raw ? (JSON.parse(raw) as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Forget remembered crowd prices (call after submitting a price). */
+export function forgetCrowdPrices() {
+  for (const key of memory.keys()) if (key.startsWith("map:") || key.startsWith("compare:")) memory.delete(key);
+}
+
+function toTrend(data: any): Trend {
+  return {
+    ...data,
+    points: (data.data_points ?? []).map((p: any) => ({
+      date: p.date,
+      price_ngn: p.avg_price_ngn,
+      mom_pct: p.mom_pct,
+      source: p.source,
+    })),
+  };
+}
+
+/** Price history saved on this device from an earlier visit, shown while the fresh copy loads. */
+export function savedTrend(id: string | number): Trend | null {
+  const raw = savedCopy<any>(`trends:${id}`);
+  return raw ? toTrend(raw) : null;
+}
+
+const HOUR = 60 * 60 * 1000;
+const MINUTE = 60 * 1000;
+
 export const api = {
-  commodities: () => req<Commodity[]>("/commodities/"),
+  commodities: () => remembered("commodities", HOUR, () => req<Commodity[]>("/commodities/"), true),
   commodity: (id: string | number) => req<Commodity>(`/commodities/${id}`),
   markets: (city?: string) =>
-    req<Market[]>(`/markets/${city ? `?city=${encodeURIComponent(city)}` : ""}`),
+    remembered(
+      `markets:${city ?? "all"}`,
+      HOUR,
+      () => req<Market[]>(`/markets/${city ? `?city=${encodeURIComponent(city)}` : ""}`),
+      true
+    ),
   submitPrice: (body: {
     commodity_id: number;
     market_id: number;
     price_ngn: number;
     quantity_unit?: string;
-  }) => req<PriceSubmissionResult>("/prices/submit", { method: "POST", body: JSON.stringify(body) }),
+  }) =>
+    req<PriceSubmissionResult>("/prices/submit", {
+      method: "POST",
+      body: JSON.stringify(body),
+      headers: { "X-Device-Id": getDeviceId() },
+    }).then((res) => {
+      forgetCrowdPrices(); // so the new report shows up straight away
+      return res;
+    }),
   compare: (commodityId: number, city: string) =>
     req<any>(
       `/prices/compare?commodity_id=${commodityId}&city=${encodeURIComponent(city)}`
     ).then((data) => data.markets ?? []),
   trends: (id: string | number) =>
-    req<any>(`/prices/trends/${id}`).then((data) => ({
-      ...data,
-      points: (data.data_points ?? []).map((p: any) => ({
-        date: p.date,
-        price_ngn: p.avg_price_ngn,
-        mom_pct: p.mom_pct,
-      })),
-    })),
+    remembered(`trends:${id}`, 10 * MINUTE, () => req<any>(`/prices/trends/${id}`), true).then(toTrend),
   latest: (id: string | number) => req(`/prices/latest/${id}`),
-  anomalies: (id: string | number) => req<AnomalyResponse>(`/prices/anomalies/${id}`),
+  nowcast: (id: string | number) => req<Nowcast>(`/prices/nowcast/${id}`),
+  anomalies: (id: string | number) =>
+    remembered(`anomalies:${id}`, 10 * MINUTE, () => req<AnomalyResponse>(`/prices/anomalies/${id}`)),
   forecast: (id: string | number) =>
     req<any>(`/forecast/${id}`).then((item) => ({
       ...item,
@@ -220,7 +330,9 @@ export const api = {
     ),
   modelPerformance: () => req<ModelPerformance>("/forecast/meta/model-performance"),
   mapMarkets: (commodityId?: number) =>
-    req<MapResponse>(`/map/markets${commodityId ? `?commodity_id=${commodityId}` : ""}`),
+    remembered(`map:${commodityId ?? "all"}`, MINUTE, () =>
+      req<MapResponse>(`/map/markets${commodityId ? `?commodity_id=${commodityId}` : ""}`)
+    ),
   optimizeBudget: (payload: { budget_ngn: number; city: string; items: BudgetItemInput[] }) =>
     req<BudgetResult>("/budget/optimize", { method: "POST", body: JSON.stringify(payload) }),
 };

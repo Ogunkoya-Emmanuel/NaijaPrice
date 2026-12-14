@@ -1,12 +1,18 @@
-"""
-Run from the project root:
+"""Run from NP Backend-V2/:
     python -m seed.seeder
 
-Expects these files in ./data/:
+Safe to re-run:
+  - applies pending Alembic migrations
+  - inserts new months and updates existing ones
+  - replaces the simulated demo submissions
+
+Expects these files in ./data/ (see data/DATA_SOURCES.md):
     nbs_food_prices_cleaned.csv
+    wb_rtfp_backfill_pre2025.csv
     pms_fuel_national_monthly_cleaned.csv
     nfem_exchange_rates_monthly_cleaned.csv
     harvest_season_calendar.csv
+    nbs_food_inflation_monthly.csv
 """
 
 import sys
@@ -15,14 +21,26 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pandas as pd
 import numpy as np
-from datetime import date
 from sqlalchemy.orm import Session
-from app.database import engine, Base, SessionLocal
+from app.database import SessionLocal
 from app import models
 from app.config import get_settings
+from app.services.submitter import demo_submitter_hash
 
 settings = get_settings()
 DATA_DIR  = settings.data_dir
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _clean(v):
+    """NaN / empty -> None, so the database gets NULL instead of the string "nan"."""
+    if v is None:
+        return None
+    if isinstance(v, float) and np.isnan(v):
+        return None
+    if isinstance(v, str) and v.strip().lower() in ("", "nan", "none", "n/a"):
+        return None
+    return v
 
 
 # ── Commodity metadata ─────────────────────────────────────────────────────────
@@ -174,7 +192,20 @@ def seed_nbs_prices(db: Session, name_to_id: dict[str, int]):
             )
             .first()
         )
+        fields = dict(
+            avg_price_ngn = float(row["avg_price_ngn"]),
+            mom_pct       = _clean(row["mom_pct"]),
+            yoy_pct       = _clean(row["yoy_pct"]),
+            highest_state = _clean(row["highest_state"]),
+            highest_price = _clean(row["highest_price"]),
+            lowest_state  = _clean(row["lowest_state"]),
+            lowest_price  = _clean(row["lowest_price"]),
+            source        = "NBS",
+        )
         if exists:
+            # NBS occasionally revises figures; keep the database in step with the CSV
+            for k, v in fields.items():
+                setattr(exists, k, v)
             skipped += 1
             continue
 
@@ -193,17 +224,12 @@ def seed_nbs_prices(db: Session, name_to_id: dict[str, int]):
         inserted += 1
 
     db.commit()
-    print(f"  NBS prices: {inserted} inserted, {skipped} skipped")
+    print(f"  NBS prices: {inserted} inserted, {skipped} already present (refreshed)")
 
 
 def seed_wb_backfill(db: Session, name_to_id: dict[str, int]):
-    """
-    Loads pre-2025 World Bank RTFP backfill for the 9 commodities that passed
-    the product-comparability check (see app/ml/build_features.py for the
-    full list and the exclusions). NBS data always takes priority when both
-    exist for the same commodity/month - this only fills the gap before NBS
-    coverage begins.
-    """
+    """Loads pre-2025 World Bank RTFP backfill for the 9 comparable commodities
+    (see app/ml/build_features.py). NBS rows take priority for the same month."""
     csv_path = os.path.join(DATA_DIR, "wb_rtfp_backfill_pre2025.csv")
     if not os.path.exists(csv_path):
         print(f"  SKIP wb_rtfp_backfill_pre2025.csv not found at {csv_path}")
@@ -254,7 +280,7 @@ def seed_wb_backfill(db: Session, name_to_id: dict[str, int]):
 def seed_pms_prices(db: Session):
     csv_path = os.path.join(DATA_DIR, "pms_fuel_national_monthly_cleaned.csv")
     if not os.path.exists(csv_path):
-        print(f"  SKIP pms_fuel_national_monthly_cleaned.csv not found")
+        print("  SKIP pms_fuel_national_monthly_cleaned.csv not found")
         return
 
     df = pd.read_csv(csv_path)
@@ -262,29 +288,31 @@ def seed_pms_prices(db: Session):
     inserted = skipped = 0
 
     for _, row in df.iterrows():
+        fields = dict(
+            national_avg_pms_ngn = float(row["national_avg_pms_ngn"]),
+            mom_pct              = _clean(row["mom_pct"]),
+            yoy_pct              = _clean(row["yoy_pct"]),
+        )
         exists = db.query(models.PMSFuelPrice).filter(
             models.PMSFuelPrice.date == row["date"]
         ).first()
         if exists:
+            for k, v in fields.items():
+                setattr(exists, k, v)
             skipped += 1
             continue
 
-        db.add(models.PMSFuelPrice(
-            date                 = row["date"],
-            national_avg_pms_ngn = row["national_avg_pms_ngn"],
-            mom_pct              = None if pd.isna(row["mom_pct"]) else row["mom_pct"],
-            yoy_pct              = None if pd.isna(row["yoy_pct"]) else row["yoy_pct"],
-        ))
+        db.add(models.PMSFuelPrice(date=row["date"], **fields))
         inserted += 1
 
     db.commit()
-    print(f"  PMS prices: {inserted} inserted, {skipped} skipped")
+    print(f"  PMS prices: {inserted} inserted, {skipped} updated")
 
 
 def seed_exchange_rates(db: Session):
     csv_path = os.path.join(DATA_DIR, "nfem_exchange_rates_monthly_cleaned.csv")
     if not os.path.exists(csv_path):
-        print(f"  SKIP nfem_exchange_rates_monthly_cleaned.csv not found")
+        print("  SKIP nfem_exchange_rates_monthly_cleaned.csv not found")
         return
 
     df = pd.read_csv(csv_path)
@@ -292,30 +320,33 @@ def seed_exchange_rates(db: Session):
     inserted = skipped = 0
 
     for _, row in df.iterrows():
+        fields = dict(
+            avg_closing_rate  = float(row["avg_closing_rate"]),
+            avg_weighted_rate = float(row["avg_weighted_rate"]),
+            month_end_close   = float(row["month_end_close"]),
+            trading_days      = int(row["trading_days"]),
+        )
         exists = db.query(models.ExchangeRate).filter(
             models.ExchangeRate.date == row["date"]
         ).first()
         if exists:
+            # e.g. last run's "July so far (3 days)" becomes the full month
+            for k, v in fields.items():
+                setattr(exists, k, v)
             skipped += 1
             continue
 
-        db.add(models.ExchangeRate(
-            date              = row["date"],
-            avg_closing_rate  = row["avg_closing_rate"],
-            avg_weighted_rate = row["avg_weighted_rate"],
-            month_end_close   = row["month_end_close"],
-            trading_days      = int(row["trading_days"]),
-        ))
+        db.add(models.ExchangeRate(date=row["date"], **fields))
         inserted += 1
 
     db.commit()
-    print(f"  Exchange rates: {inserted} inserted, {skipped} skipped")
+    print(f"  Exchange rates: {inserted} inserted, {skipped} updated")
 
 
 def seed_harvest_calendar(db: Session, name_to_id: dict[str, int]):
     csv_path = os.path.join(DATA_DIR, "harvest_season_calendar.csv")
     if not os.path.exists(csv_path):
-        print(f"  SKIP harvest_season_calendar.csv not found")
+        print("  SKIP harvest_season_calendar.csv not found")
         return
 
     df = pd.read_csv(csv_path)
@@ -335,31 +366,63 @@ def seed_harvest_calendar(db: Session, name_to_id: dict[str, int]):
             )
             .first()
         )
+        # Missing harvest months are stored as NULL ("imported item")
+        fields = dict(
+            is_harvest_month = bool(row["is_harvest_month"]),
+            is_lean_month    = bool(row["is_lean_month"]),
+            harvest_months   = _clean(row["harvest_months"]),
+            lean_months      = _clean(row["lean_months"]),
+            notes            = _clean(row["notes"]),
+        )
         if exists:
+            for k, v in fields.items():
+                setattr(exists, k, v)
             skipped += 1
             continue
 
         db.add(models.HarvestCalendar(
-            commodity_id     = commodity_id,
-            month            = int(row["month"]),
-            is_harvest_month = bool(row["is_harvest_month"]),
-            is_lean_month    = bool(row["is_lean_month"]),
-            harvest_months   = str(row["harvest_months"]),
-            lean_months      = str(row["lean_months"]),
-            notes            = str(row["notes"]) if pd.notna(row["notes"]) else None,
+            commodity_id = commodity_id,
+            month        = int(row["month"]),
+            **fields,
         ))
         inserted += 1
 
     db.commit()
-    print(f"  Harvest calendar: {inserted} inserted, {skipped} skipped")
+    print(f"  Harvest calendar: {inserted} inserted, {skipped} updated")
 
 
-def seed_demo_submissions(db: Session, name_to_id: dict[str, int], market_map: dict):
-    """
-    Seeds realistic price submissions derived from NBS national averages.
-    Uses ±10-20% variance to simulate real market variation.
-    This ensures the cheapest market finder works on day one.
-    """
+def seed_food_inflation(db: Session):
+    """NBS monthly food inflation (CPI report)."""
+    csv_path = os.path.join(DATA_DIR, "nbs_food_inflation_monthly.csv")
+    if not os.path.exists(csv_path):
+        print("  SKIP nbs_food_inflation_monthly.csv not found")
+        return
+    df = pd.read_csv(csv_path)
+    df["date"] = pd.to_datetime(df["date"]).dt.date
+    inserted = updated = 0
+    for _, row in df.iterrows():
+        fields = dict(
+            food_mom_pct=float(row["food_mom_pct"]),
+            food_yoy_pct=_clean(row.get("food_yoy_pct")),
+            source=_clean(row.get("source")),
+        )
+        existing = db.query(models.FoodInflation).filter(models.FoodInflation.date == row["date"]).first()
+        if existing:
+            for k, v in fields.items():
+                setattr(existing, k, v)
+            updated += 1
+        else:
+            db.add(models.FoodInflation(date=row["date"], **fields))
+            inserted += 1
+    db.commit()
+    print(f"  Food inflation: {inserted} inserted, {updated} updated")
+
+
+def seed_demo_submissions(db: Session, name_to_id: dict[str, int], market_map: dict, days_spread: int = 14):
+    """Simulated price submissions for the market comparison, map and budget
+    planner. Each is the latest NBS average grown by food inflation, +/-15%,
+    dated within the last `days_spread` days and marked is_demo=True.
+    Previous demo rows are replaced; real submissions are untouched."""
     import random
     from datetime import datetime, timedelta
 
@@ -369,25 +432,25 @@ def seed_demo_submissions(db: Session, name_to_id: dict[str, int], market_map: d
     if not os.path.exists(csv_path):
         return
 
+    deleted = db.query(models.PriceSubmission).filter(models.PriceSubmission.is_demo.is_(True)).delete(
+        synchronize_session=False
+    )
+
     df = pd.read_csv(csv_path)
-    # Use the most recent month only
     latest_date = df["date"].max()
     df_latest = df[df["date"] == latest_date]
 
-    # Markets grouped by city
-    lagos_markets   = [(n, c) for (n, c) in market_map if c == "Lagos"]
-    abuja_markets   = [(n, c) for (n, c) in market_map if c == "Abuja"]
-    ibadan_markets  = [(n, c) for (n, c) in market_map if c == "Ibadan"]
-    kano_markets    = [(n, c) for (n, c) in market_map if c == "Kano"]
-    ph_markets      = [(n, c) for (n, c) in market_map if c == "Port Harcourt"]
+    # Adjust the last official prices by food inflation since then
+    from datetime import date as _date
+    latest_d = _date.fromisoformat(str(latest_date)[:10])
+    inflation_factor = 1.0
+    for m in db.query(models.FoodInflation).filter(models.FoodInflation.date > latest_d).all():
+        inflation_factor *= 1 + m.food_mom_pct / 100
 
-    city_market_groups = {
-        "Lagos":         lagos_markets,
-        "Abuja":         abuja_markets,
-        "Ibadan":        ibadan_markets,
-        "Kano":          kano_markets,
-        "Port Harcourt": ph_markets,
-    }
+    # Every city that has markets
+    city_market_groups: dict[str, list] = {}
+    for (name, city) in market_map:
+        city_market_groups.setdefault(city, []).append((name, city))
 
     count = 0
     now = datetime.utcnow()
@@ -397,25 +460,19 @@ def seed_demo_submissions(db: Session, name_to_id: dict[str, int], market_map: d
         if not commodity_id:
             continue
 
-        base_price = row["avg_price_ngn"]
+        base_price = row["avg_price_ngn"] * inflation_factor
 
         for city, city_markets in city_market_groups.items():
-            if not city_markets:
-                continue
-
             for market_key in city_markets:
                 market_id = market_map.get(market_key)
                 if not market_id:
                     continue
 
-                # Generate 3-5 submissions per market with ±15% variance
                 n_subs = random.randint(3, 5)
                 for _ in range(n_subs):
                     variance = random.uniform(-0.15, 0.15)
                     price = round(base_price * (1 + variance), 2)
-                    # Spread submissions over last 14 days
-                    days_ago = random.randint(0, 14)
-                    submitted_at = now - timedelta(days=days_ago)
+                    submitted_at = now - timedelta(days=random.randint(0, days_spread), minutes=random.randint(0, 1439))
 
                     db.add(models.PriceSubmission(
                         commodity_id  = commodity_id,
@@ -424,16 +481,33 @@ def seed_demo_submissions(db: Session, name_to_id: dict[str, int], market_map: d
                         quantity_unit = None,
                         submitted_at  = submitted_at,
                         is_flagged    = False,
+                        is_demo       = True,
+                        # each simulated report gets its own simulated submitter
+                        submitter_hash = demo_submitter_hash(count),
                     ))
                     count += 1
 
     db.commit()
-    print(f"  Demo submissions: {count} seeded across all markets")
+    print(f"  Demo submissions: removed {deleted} old, seeded {count} fresh across {len(city_market_groups)} cities "
+          f"(prices adjusted {(inflation_factor - 1) * 100:+.1f}% for food inflation since {latest_d:%B %Y})")
+
+
+def run_migrations():
+    """Applies pending Alembic migrations before seeding."""
+    from alembic.config import Config
+    from alembic import command
+    cfg = Config(os.path.join(PROJECT_ROOT, "alembic.ini"))
+    cfg.set_main_option("script_location", os.path.join(PROJECT_ROOT, "alembic"))
+    command.upgrade(cfg, "head")
 
 
 def run():
-    print("Creating tables...")
-    Base.metadata.create_all(bind=engine)
+    # Print the target host (never the password)
+    from sqlalchemy.engine import make_url
+    target = make_url(settings.database_url)
+    print(f"Target database: {target.host or 'local socket'} / {target.database}")
+    print("Applying database migrations...")
+    run_migrations()
 
     db: Session = SessionLocal()
     try:
@@ -445,6 +519,7 @@ def run():
         seed_pms_prices(db)
         seed_exchange_rates(db)
         seed_harvest_calendar(db, name_to_id)
+        seed_food_inflation(db)
         seed_demo_submissions(db, name_to_id, market_map)
         print("\nSeeding complete.")
     except Exception as e:

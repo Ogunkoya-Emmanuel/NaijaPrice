@@ -1,27 +1,15 @@
-"""
-Budget shopping assistant.
+"""Budget shopping assistant.
 
-Given a budget and a shopping list (commodity + quantity pairs), finds
-the cheapest way to buy the whole list in a given city.
+Finds the cheapest way to buy a shopping list in a given city.
 
-Price source priority per item, cheapest-first:
-  1. Verified crowd price (>= MIN_SUBMISSIONS trusted submissions at a
-     market in the city) - the real, current, market-level price.
-  2. Unverified crowd price (fewer submissions, still not flagged as
-     spam/outlier) - used but marked so the frontend can show a
-     lower-confidence badge.
-  3. NBS national average - used only when no crowd data exists at all
-     for that commodity in that city; marked as an estimate since it's
-     not city-specific.
+Price source per item, in order of preference:
+  1. Verified crowd price (>= MIN_SUBMISSIONS different people at a market).
+  2. Unverified crowd price (fewer reports, not flagged) - marked as such.
+  3. NBS national average - only when there is no crowd data; marked as an
+     estimate.
 
-Two totals are returned:
-  - The "combo" total: cheapest market picked independently per item.
-    This is the mathematically optimal spend, and is what `items` and
-    `estimated_total` reflect.
-  - The "single market" alternative: the cheapest total if the whole
-    list is bought at one market that carries every item, for people
-    who'd rather make one trip than chase the lowest price item by
-    item. Only computed if such a market exists.
+Returns the cheapest combination (best market per item) and, when one market
+carries every item, the cheapest single-market total.
 """
 from typing import List
 from sqlalchemy.orm import Session
@@ -59,7 +47,7 @@ def optimize_budget(budget_ngn: float, city: str, items: List[dict], db: Session
         if market_prices:
             best = market_prices[0]
             unit_price = best["median_price"]
-            source = "market_verified" if best["submission_count"] >= MIN_SUBMISSIONS else "market_unverified"
+            source = "market_verified" if best["contributor_count"] >= MIN_SUBMISSIONS else "market_unverified"
             market_id = best["market_id"]
             market_name = best["market_name"]
 

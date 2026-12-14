@@ -1,9 +1,10 @@
 import { useEffect, useState, Suspense, lazy } from "react";
 import { Link } from "@tanstack/react-router";
-import { api, type Market, type Commodity } from "@/lib/api";
-import { CITIES, ZONE_COLORS, formatNaira } from "@/lib/utils";
+import { api, savedCopy, type Market, type Commodity } from "@/lib/api";
+import { CITIES, ZONE_COLORS, formatNaira, isMostlyDemo } from "@/lib/utils";
 import { Card, Badge, ErrorBox } from "@/components/ui";
 import Skeleton from "@/components/Skeleton";
+import NearMe from "@/components/NearMe";
 import { MapPin, List, Map as MapIcon, CheckCircle2 } from "lucide-react";
 import type { MapMarket } from "@/lib/api";
 
@@ -12,11 +13,12 @@ const MarketMap = lazy(() => import("@/components/MarketMap"));
 export default function Markets() {
   const [view, setView] = useState<"list" | "map">("list");
   const [city, setCity] = useState(CITIES[0]);
-  const [markets, setMarkets] = useState<Market[] | null>(null);
+  // Saved list first, then refresh
+  const [markets, setMarkets] = useState<Market[] | null>(() => savedCopy<Market[]>(`markets:${CITIES[0]}`));
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !savedCopy(`markets:${CITIES[0]}`));
 
-  const [commodities, setCommodities] = useState<Commodity[]>([]);
+  const [commodities, setCommodities] = useState<Commodity[]>(() => savedCopy<Commodity[]>("commodities") ?? []);
   const [mapCommodityId, setMapCommodityId] = useState<number | "">("");
   const [mapMarkets, setMapMarkets] = useState<MapMarket[] | null>(null);
   const [mapLoading, setMapLoading] = useState(false);
@@ -24,7 +26,9 @@ export default function Markets() {
   useEffect(() => {
     if (view !== "list") return;
     let cancelled = false;
-    setLoading(true);
+    const saved = savedCopy<Market[]>(`markets:${city}`);
+    if (saved) setMarkets(saved);
+    setLoading(!saved);
     setError(null);
     api
       .markets(city)
@@ -44,9 +48,7 @@ export default function Markets() {
 
   useEffect(() => {
     if (view !== "map") return;
-    if (commodities.length === 0) {
-      api.commodities().then(setCommodities).catch(() => {});
-    }
+    api.commodities().then(setCommodities).catch(() => {});
   }, [view]);
 
   useEffect(() => {
@@ -92,6 +94,8 @@ export default function Markets() {
           </button>
         </div>
       </div>
+
+      <NearMe />
 
       {error && (
         <div className="mb-6">
@@ -187,7 +191,11 @@ export default function Markets() {
                       <p className="text-text-secondary text-xs mt-0.5">{m.city}</p>
                       <div className="flex items-center justify-between mt-2">
                         <p className="font-bold">{formatNaira(m.median_price!)}</p>
-                        {m.is_verified && <CheckCircle2 size={14} className="text-success" />}
+                        {isMostlyDemo(m) ? (
+                          <span className="text-text-secondary text-[11px]">demo data</span>
+                        ) : (
+                          m.is_verified && <CheckCircle2 size={14} className="text-success" />
+                        )}
                       </div>
                     </Card>
                   ))}

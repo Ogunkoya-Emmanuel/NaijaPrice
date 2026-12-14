@@ -56,3 +56,6 @@ lerna-debug.log*
 
 .DS_Store
 Thumbs.db
+
+# Notes for Claude Code - kept on this computer only
+CLAUDE.md

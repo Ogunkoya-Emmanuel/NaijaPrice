@@ -1,3 +1,10 @@
+"""Builds the training panel for the price-change forecasting model.
+
+Reads from the data/ CSVs rather than the database so the pipeline is
+reproducible. Each (commodity, target_month) row uses only information
+available the month before the target month (no lookahead); the target is
+the actual mom_pct for that month.
+"""
 import pandas as pd
 import numpy as np
 import os
@@ -50,7 +57,7 @@ def build_panel() -> pd.DataFrame:
 
     # Combine: for a given (commodity, date), prefer NBS (directly measured) over WB (imputed)
     combined = pd.concat([wb, nbs], ignore_index=True)
-    combined = combined.sort_values(["commodity", "date", "source"])  # NBS sorts after WB_RTFP alphabetically? no.
+    combined = combined.sort_values(["commodity", "date", "source"])
     # Explicit priority: NBS wins on duplicate (commodity, date)
     combined["priority"] = combined["source"].map({"NBS": 1, "WB_RTFP": 0})
     combined = combined.sort_values(["commodity", "date", "priority"])
