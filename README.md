@@ -4,7 +4,6 @@ AI-powered food price intelligence for Nigerian markets — crowd-sourced, marke
 prices cross-checked against official NBS data, with month-ahead forecasts explained
 in plain language.
 
-Built for Nigeria's Next AI Talent Competition (Tobams Group × Access Bank).
 
 ---
 
